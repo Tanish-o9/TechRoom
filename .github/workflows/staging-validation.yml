@@ -95,7 +95,7 @@ jobs:
           echo $! > /tmp/api1.pid
           uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8002 > /tmp/api2.log 2>&1 &
           echo $! > /tmp/api2.pid
-          celery -A app.worker.celery_app worker --loglevel=info --workdir backend > /tmp/celery.log 2>&1 &
+          (cd backend && celery -A app.worker.celery_app worker --loglevel=info > /tmp/celery.log 2>&1) &
           echo $! > /tmp/celery.pid
 
           python - << 'PY'
