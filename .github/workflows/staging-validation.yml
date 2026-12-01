@@ -45,10 +45,25 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install dependencies
+      - name: Install dependencies and client tools
         run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client redis-tools
           pip install -r backend/requirements.txt
           pip install websockets httpx
+
+      - name: Verify PostgreSQL 16 and Redis 7 connectivity
+        env:
+          PGPASSWORD: staging_pg_password_123
+        run: |
+          for i in $(seq 1 20); do
+            if pg_isready -h 127.0.0.1 -p 5432 -U techroom -d techroom && [ "$(redis-cli -h 127.0.0.1 -p 6379 ping)" = "PONG" ]; then
+              echo "PostgreSQL 16 and Redis 7 are ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "ERROR: PostgreSQL 16 or Redis 7 failed readiness check"
+          exit 1
 
       - name: Alembic upgrade, downgrade, re-upgrade on PostgreSQL 16
         env:
@@ -59,7 +74,7 @@ jobs:
           alembic downgrade 0001_ecosystem
           alembic upgrade head
 
-      - name: Start sandbox-runner, 2 API workers, and Celery worker
+      - name: Start sandbox-runner, 2 API workers, and Celery worker with readiness polling
         env:
           ENVIRONMENT: production
           ALLOW_DEV_IN_MEMORY_FALLBACK: "false"
@@ -74,11 +89,48 @@ jobs:
           SANDBOX_INTERNAL_TOKEN: staging_sandbox_token_1234567890
         run: |
           docker pull python:3.13-slim
-          uvicorn app:app --app-dir sandbox_runner --host 127.0.0.1 --port 9000 &
-          uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8001 &
-          uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8002 &
-          celery -A app.workers.celery_app worker --loglevel=info --workdir backend &
-          sleep 5
+          uvicorn app:app --app-dir sandbox_runner --host 127.0.0.1 --port 9000 > /tmp/sandbox.log 2>&1 &
+          echo $! > /tmp/sandbox.pid
+          uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8001 > /tmp/api1.log 2>&1 &
+          echo $! > /tmp/api1.pid
+          uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8002 > /tmp/api2.log 2>&1 &
+          echo $! > /tmp/api2.pid
+          celery -A app.workers.celery_app worker --loglevel=info --workdir backend > /tmp/celery.log 2>&1 &
+          echo $! > /tmp/celery.pid
+
+          python - << 'PY'
+          import time, sys, httpx
+
+          deadline = time.monotonic() + 45.0
+          targets = [
+              ("sandbox-runner", "http://127.0.0.1:9000/health", False),
+              ("api-worker-1", "http://127.0.0.1:8001/api/v1/health/ready", True),
+              ("api-worker-2", "http://127.0.0.1:8002/api/v1/health/ready", True),
+          ]
+          ready = set()
+          with httpx.Client(timeout=2.0) as client:
+              while time.monotonic() < deadline and len(ready) < len(targets):
+                  for name, url, check_pubsub in targets:
+                      if name in ready:
+                          continue
+                      try:
+                          r = client.get(url)
+                          if r.status_code == 200:
+                              if check_pubsub and r.json().get("ws_pubsub", {}).get("mode") != "multi_worker_pubsub":
+                                  continue
+                              ready.add(name)
+                              print(f"[READY] {name}")
+                      except Exception:
+                          pass
+                  if len(ready) < len(targets):
+                      time.sleep(1.0)
+          if len(ready) != len(targets):
+              missing = [t[0] for t in targets if t[0] not in ready]
+              print(f"ERROR: Timed out waiting for services: {missing}", file=sys.stderr)
+              sys.exit(1)
+          PY
+
+          kill -0 "$(cat /tmp/celery.pid)"
 
       - name: Run live staging validation suite
         env:
@@ -88,4 +140,25 @@ jobs:
           SANDBOX_INTERNAL_TOKEN: staging_sandbox_token_1234567890
         run: |
           python scripts/staging_validate.py
-          docker ps -a --filter "name=techroom-sbx-" --format "{{.Names}}" | wc -l | grep -q "^0$"
+          remaining=$(docker ps -a --filter "name=techroom-sbx-" --format "{{.Names}}" | wc -l)
+          echo "Remaining sandbox containers: $remaining"
+          [ "$remaining" -eq 0 ]
+
+      - name: Dump service logs on failure
+        if: failure()
+        run: |
+          for f in /tmp/sandbox.log /tmp/api1.log /tmp/api2.log /tmp/celery.log; do
+            echo "===== $f ====="
+            cat "$f" || true
+          done
+          echo "===== docker ps -a ====="
+          docker ps -a || true
+
+      - name: Cleanup background processes
+        if: always()
+        run: |
+          for pf in /tmp/sandbox.pid /tmp/api1.pid /tmp/api2.pid /tmp/celery.pid; do
+            if [ -f "$pf" ]; then
+              kill "$(cat "$pf")" 2>/dev/null || true
+            fi
+          done

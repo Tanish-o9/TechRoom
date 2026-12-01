@@ -518,3 +518,74 @@ def test_arch01_pubsub_reconnect_shutdown_and_degraded_observability():
         body = ready.json()
         assert "ws_pubsub" in body
         assert body["ws_pubsub"]["mode"] in {"multi_worker_pubsub", "degraded_local_only"}
+
+
+def test_staging_ws_rejection_helper_rejects_false_positives():
+    """Verify assert_ws_rejected never treats connection errors, timeouts, or open sockets as passes."""
+    spec = importlib.util.spec_from_file_location(
+        "staging_validate_mod",
+        str(Path(__file__).resolve().parents[2] / "scripts" / "staging_validate.py"),
+    )
+    sv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sv)
+
+    async def _run():
+        # 1. OSError / network failure must NOT pass as rejection
+        with patch.object(sv.websockets, "connect", side_effect=OSError("connection refused")):
+            with pytest.raises(OSError):
+                await sv.assert_ws_rejected("ws://127.0.0.1:9/ws", "test-oserror")
+
+        # 2. TimeoutError must NOT pass as rejection
+        with patch.object(sv.websockets, "connect", side_effect=TimeoutError("timed out")):
+            with pytest.raises(TimeoutError):
+                await sv.assert_ws_rejected("ws://127.0.0.1:9/ws", "test-timeout")
+
+        # 3. Accepted open socket returning a message must fail explicitly
+        class _OpenCM:
+            async def __aenter__(self):
+                ws = MagicMock()
+                ws.recv = AsyncMock(return_value='{"type": "presence"}')
+                return ws
+
+            async def __aexit__(self, *args):
+                return False
+
+        with patch.object(sv.websockets, "connect", return_value=_OpenCM()):
+            with pytest.raises(AssertionError, match="stayed open"):
+                await sv.assert_ws_rejected("ws://127.0.0.1:9/ws", "test-open")
+
+        # 4. Wrong close code (1000 instead of 1008) must fail
+        from websockets.exceptions import ConnectionClosedError
+        from websockets.frames import Close
+
+        with patch.object(sv.websockets, "connect", side_effect=ConnectionClosedError(Close(1000, "normal"), None)):
+            with pytest.raises(AssertionError, match="1008"):
+                await sv.assert_ws_rejected("ws://127.0.0.1:9/ws", "test-wrong-close")
+
+        # 5. Actual 1008 Policy Violation passes
+        with patch.object(sv.websockets, "connect", side_effect=ConnectionClosedError(Close(1008, "policy"), None)):
+            await sv.assert_ws_rejected("ws://127.0.0.1:9/ws", "test-valid-1008")
+
+        # 6. Actual HTTP 403 handshake rejection passes (and 500 fails)
+        if sv._HANDSHAKE_REJECTION_TYPES:
+            hs_cls = sv._HANDSHAKE_REJECTION_TYPES[0]
+            resp_403 = MagicMock()
+            resp_403.status_code = 403
+            try:
+                err_403 = hs_cls(resp_403)
+            except TypeError:
+                err_403 = hs_cls(403, {})
+            with patch.object(sv.websockets, "connect", side_effect=err_403):
+                await sv.assert_ws_rejected("ws://127.0.0.1:9/ws", "test-valid-403")
+
+            resp_500 = MagicMock()
+            resp_500.status_code = 500
+            try:
+                err_500 = hs_cls(resp_500)
+            except TypeError:
+                err_500 = hs_cls(500, {})
+            with patch.object(sv.websockets, "connect", side_effect=err_500):
+                with pytest.raises(AssertionError, match="401/403"):
+                    await sv.assert_ws_rejected("ws://127.0.0.1:9/ws", "test-500")
+
+    asyncio.run(_run())
