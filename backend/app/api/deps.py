@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import decode_token
+from app.core.token_revocation import is_jti_revoked
 from app.models.user import User
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -24,7 +25,7 @@ async def get_current_user(
         )
 
     payload = decode_token(token_auth.credentials)
-    if not payload or payload.get("type") != "access":
+    if not payload or payload.get("type") != "access" or await is_jti_revoked(payload.get("jti")):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired access token",
@@ -49,7 +50,7 @@ async def get_optional_current_user(
     if not token_auth:
         return None
     payload = decode_token(token_auth.credentials)
-    if not payload or payload.get("type") != "access":
+    if not payload or payload.get("type") != "access" or await is_jti_revoked(payload.get("jti")):
         return None
     user_id = payload.get("sub")
     query = select(User).where(User.id == user_id)

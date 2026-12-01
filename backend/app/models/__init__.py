@@ -22,6 +22,7 @@ from app.models.social import (
     PlaylistVideo,
     SavedVideo,
     VideoReaction,
+    VideoReport,
     WatchHistory,
 )
 from app.models.user import AuditLog, User, UserProfile
@@ -76,6 +77,7 @@ __all__ = [
     "VideoChapter",
     "VideoProcessingJob",
     "VideoReaction",
+    "VideoReport",
     "VideoSummary",
     "WatchHistory",
 ]

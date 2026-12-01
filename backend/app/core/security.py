@@ -22,12 +22,12 @@ def get_password_hash(password: str) -> str:
 
 def create_access_token(subject: str, role: str, expires_delta: timedelta | None = None) -> str:
     expire = datetime.now(UTC) + (expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES))
-    to_encode = {"sub": subject, "role": role, "type": "access", "exp": expire}
+    to_encode = {"sub": subject, "role": role, "type": "access", "jti": uuid.uuid4().hex, "exp": expire}
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 def create_refresh_token(subject: str, expires_delta: timedelta | None = None) -> str:
     expire = datetime.now(UTC) + (expires_delta or timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS))
-    to_encode = {"sub": subject, "type": "refresh", "exp": expire}
+    to_encode = {"sub": subject, "type": "refresh", "jti": uuid.uuid4().hex, "exp": expire}
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 def create_ws_ticket(user_id: str, username: str, room_id: str, expires_seconds: int = 60) -> str:

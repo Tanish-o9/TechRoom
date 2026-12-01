@@ -26,14 +26,16 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
 
   const filteredVideos = videos.filter((v) => {
     const matchesCategory =
-      selectedCategory === "All" || v.category.toLowerCase() === selectedCategory.toLowerCase();
+      selectedCategory === "All" || (v.category || "").toLowerCase() === selectedCategory.toLowerCase();
     const matchesDifficulty =
       selectedDifficulty === "All" || (v.difficulty && v.difficulty === selectedDifficulty);
+    const q = searchQuery.toLowerCase();
+    const tagsText = Array.isArray(v.tags) ? v.tags.join(" ").toLowerCase() : (v.tags || "").toLowerCase();
     const matchesSearch =
       !searchQuery.trim() ||
-      v.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      v.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (v.tags && v.tags.toLowerCase().includes(searchQuery.toLowerCase()));
+      (v.title || "").toLowerCase().includes(q) ||
+      (v.description || "").toLowerCase().includes(q) ||
+      tagsText.includes(q);
 
     return matchesCategory && matchesDifficulty && matchesSearch;
   });

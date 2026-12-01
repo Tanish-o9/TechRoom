@@ -29,7 +29,7 @@ def rate_limit(max_requests: int = 30, window_seconds: int = 60, key_prefix: str
     """Distributed Redis sliding-window rate limiter with local in-memory fallback."""
     async def _limiter(request: Request):
         is_test_transport = (
-            settings.ENVIRONMENT == "test" or request.url.hostname == "test"
+            settings.ENVIRONMENT == "test" or request.url.hostname in ("test", "testserver")
         )
         if is_test_transport and request.headers.get("X-Test-RateLimit") != "1":
             return

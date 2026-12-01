@@ -1,12 +1,15 @@
 import base64
 import secrets
 from datetime import UTC, datetime, timedelta
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
+from fastapi.security import HTTPAuthorizationCredentials
+from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user
+from app.api.deps import bearer_scheme, get_current_user
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.rate_limit import rate_limit
@@ -17,6 +20,7 @@ from app.core.security import (
     get_password_hash,
     verify_password,
 )
+from app.core.token_revocation import is_jti_revoked, revoke_token_jti
 from app.models.user import AuditLog, User, UserProfile
 from app.models.video import Channel
 from app.schemas.auth import (
@@ -227,16 +231,55 @@ async def login(payload: UserLogin, request: Request, db: AsyncSession = Depends
     )
 
 
+class LogoutRequest(BaseModel):
+    refresh_token: str | None = None
+
+
+@router.post("/logout")
+async def logout(
+    payload: LogoutRequest | None = None,
+    token_auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Revoke active access and refresh tokens across all workers."""
+    if not token_auth:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing authentication credentials")
+
+    access_data = decode_token(token_auth.credentials)
+    if not access_data or access_data.get("type") != "access":
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired access token")
+
+    await revoke_token_jti(access_data.get("jti"), access_data.get("exp"))
+
+    if payload and payload.refresh_token:
+        refresh_data = decode_token(payload.refresh_token)
+        if refresh_data and refresh_data.get("type") == "refresh" and refresh_data.get("sub") == access_data.get("sub"):
+            await revoke_token_jti(refresh_data.get("jti"), refresh_data.get("exp"))
+
+    await _log_audit(
+        db,
+        user_id=access_data.get("sub"),
+        action="user.logout",
+        resource_type="user",
+        resource_id=access_data.get("sub"),
+    )
+    await db.commit()
+    return {"status": "logged_out"}
+
+
 @router.post("/refresh", response_model=TokenResponse)
 async def refresh_tokens(payload: RefreshTokenRequest, db: AsyncSession = Depends(get_db)):
     token_data = decode_token(payload.refresh_token)
-    if not token_data or token_data.get("type") != "refresh":
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
+    if not token_data or token_data.get("type") != "refresh" or await is_jti_revoked(token_data.get("jti")):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or revoked refresh token")
 
     user_id = token_data.get("sub")
     user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
     if not user or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User inactive or revoked")
+
+    # Single-use refresh token rotation
+    await revoke_token_jti(token_data.get("jti"), token_data.get("exp"))
 
     return TokenResponse(
         access_token=create_access_token(subject=user.id, role=user.role),

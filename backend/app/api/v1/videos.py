@@ -1,15 +1,17 @@
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_optional_current_user
 from app.api.v1.channels import verify_channel_access
 from app.core.database import get_db
+from app.core.rate_limit import rate_limit
 from app.models.ai import ScopeCheck, TranscriptChunk, VideoChapter, VideoSummary
 from app.models.outbox import OutboxEvent, ProviderEvent
-from app.models.social import Comment, SavedVideo, VideoReaction, WatchHistory
+from app.models.social import Comment, SavedVideo, VideoReaction, VideoReport, WatchHistory
 from app.models.user import AuditLog, User
 from app.models.video import (
     Channel,
@@ -222,7 +224,16 @@ async def complete_upload_session(
         )
     )
     for jtype in ("transcode", "whisper_transcript", "chapters_summary"):
-        db.add(VideoProcessingJob(video_id=video.id, job_type=jtype, status="completed", attempts=1))
+        existing_job = (
+            await db.execute(
+                select(VideoProcessingJob).where(
+                    VideoProcessingJob.video_id == video.id,
+                    VideoProcessingJob.job_type == jtype,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing_job is None:
+            db.add(VideoProcessingJob(video_id=video.id, job_type=jtype, status="completed", attempts=1))
 
     # Ensure AI transcript, chapters, and summary exist
     existing_summary = (
@@ -459,6 +470,11 @@ async def soft_delete_video(
         )
     )
     await db.commit()
+    try:
+        from app.services.rag_pipeline import qdrant_rag_client
+        await qdrant_rag_client.delete_video_vectors(video.id)
+    except Exception:
+        pass
     return {"status": "deleted", "video_id": video.id}
 
 
@@ -977,12 +993,12 @@ async def add_comment(
 
 @router.get("/{video_id}/comments", response_model=list[CommentResponse])
 async def list_comments(video_id: str, db: AsyncSession = Depends(get_db)):
-    """Fetch comments for a video."""
+    """Fetch non-deleted comments for a video."""
     rows = (
         await db.execute(
             select(Comment, User)
             .join(User, Comment.user_id == User.id)
-            .where(Comment.video_id == video_id)
+            .where(Comment.video_id == video_id, Comment.is_deleted == False)  # noqa: E712
             .order_by(Comment.created_at.desc())
         )
     ).all()
@@ -998,6 +1014,83 @@ async def list_comments(video_id: str, db: AsyncSession = Depends(get_db)):
         )
         for c, u in rows
     ]
+
+
+class VideoReportRequest(BaseModel):
+    reason: str = Field(..., pattern="^(spam|copyright|off_topic|misleading|harassment|security_risk)$")
+    description: str | None = Field(default=None, max_length=1000)
+
+
+@router.post(
+    "/{video_id}/report",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit(max_requests=10, window_seconds=60, key_prefix="video_report"))],
+)
+async def report_video(
+    video_id: str,
+    payload: VideoReportRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Submit a moderation report for a video (one report per user per video)."""
+    video = (
+        await db.execute(select(Video).where(Video.id == video_id, Video.is_deleted == False))  # noqa: E712
+    ).scalar_one_or_none()
+    if not video:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video not found")
+
+    existing = (
+        await db.execute(
+            select(VideoReport).where(
+                VideoReport.video_id == video_id,
+                VideoReport.reporter_id == current_user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="You have already reported this video")
+
+    report = VideoReport(
+        video_id=video_id,
+        reporter_id=current_user.id,
+        reason=payload.reason,
+        description=payload.description.strip() if payload.description else None,
+        status="open",
+    )
+    db.add(report)
+    await db.commit()
+    await db.refresh(report)
+    return {
+        "id": report.id,
+        "video_id": report.video_id,
+        "reason": report.reason,
+        "status": report.status,
+        "created_at": report.created_at.isoformat(),
+    }
+
+
+comments_router = APIRouter(prefix="/comments", tags=["Comments"])
+
+
+@comments_router.delete("/{comment_id}", status_code=status.HTTP_200_OK)
+async def delete_comment(
+    comment_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Soft-delete a comment (author or admin only)."""
+    comment = (
+        await db.execute(select(Comment).where(Comment.id == comment_id, Comment.is_deleted == False))  # noqa: E712
+    ).scalar_one_or_none()
+    if not comment:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found")
+
+    if comment.user_id != current_user.id and current_user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to delete this comment")
+
+    comment.is_deleted = True
+    await db.commit()
+    return {"status": "deleted", "comment_id": comment_id}
 
 @router.post("/{video_id}/like", status_code=status.HTTP_200_OK)
 async def toggle_like(

@@ -87,3 +87,64 @@ def handle_dead_letter(payload: dict):
     """Record permanently failed tasks for SRE alerting."""
     logger.critical("Dead-letter task received: %s", payload)
     return {"status": "logged", "payload": payload}
+
+
+@celery_app.task(name="ai.process_video_pipeline", bind=True, max_retries=3, default_retry_delay=15)
+def process_video_pipeline_task(self, video_id: str):
+    """Background Celery task for idempotent Whisper/chunking/Qdrant indexing."""
+    import asyncio
+
+    from sqlalchemy import select
+
+    from app.core.database import AsyncSessionLocal
+    from app.models.ai import TranscriptChunk
+    from app.models.video import Video
+    from app.services.rag_pipeline import (
+        claim_ai_processing_job,
+        generate_embeddings_batch,
+        normalize_and_chunk_transcript,
+        qdrant_rag_client,
+        transcribe_audio_with_whisper,
+    )
+
+    async def _run():
+        async with AsyncSessionLocal() as db:
+            video = (await db.execute(select(Video).where(Video.id == video_id))).scalar_one_or_none()
+            if not video:
+                return {"status": "not_found"}
+            job, state = await claim_ai_processing_job(db, video.id, "rag_index")
+            if state != "claimed":
+                return {"status": state, "deduplicated": True}
+            try:
+                raw_segments = await transcribe_audio_with_whisper(
+                    audio_bytes=None,
+                    fallback_title=video.title,
+                    fallback_description=video.description or "",
+                )
+                chunks = normalize_and_chunk_transcript(video.id, raw_segments)
+                for c in chunks:
+                    db.add(
+                        TranscriptChunk(
+                            video_id=video.id,
+                            start_time=c["start_time"],
+                            end_time=c["end_time"],
+                            text=c["text"],
+                            language="en",
+                        )
+                    )
+                vectors = await generate_embeddings_batch([c["text"] for c in chunks])
+                await qdrant_rag_client.upsert_chunks(video.id, video.visibility, video.channel_id, chunks, vectors)
+                job.status = "completed"
+                await db.commit()
+                return {"status": "completed", "chunks": len(chunks)}
+            except Exception as exc:
+                job.status = "failed"
+                job.error_message = str(exc)[:500]
+                await db.commit()
+                raise
+
+    try:
+        return asyncio.run(_run())
+    except Exception as exc:
+        logger.exception("AI pipeline task failed for video_id=%s", video_id)
+        raise self.retry(exc=exc) from exc

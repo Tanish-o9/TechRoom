@@ -85,6 +85,7 @@ class VideoAsset(BaseModel):
 class VideoProcessingJob(BaseModel):
     """Tracks asynchronous transcoding, Whisper transcription, and AI chaptering jobs."""
     __tablename__ = "video_processing_jobs"
+    __table_args__ = (UniqueConstraint("video_id", "job_type", name="uq_video_job_type"),)
 
     video_id: Mapped[str] = mapped_column(ForeignKey("videos.id", ondelete="CASCADE"), index=True)
     job_type: Mapped[str] = mapped_column(String(50))  # transcode, whisper_transcript, chapters_summary, duplicate_scan
