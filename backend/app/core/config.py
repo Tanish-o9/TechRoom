@@ -41,8 +41,10 @@ class Settings(BaseSettings):
     AI_DAILY_TOKEN_BUDGET_USER: int = 50_000
     AI_DAILY_COST_CAP_GLOBAL: float = 100.0
 
-    # Sandboxed Code Execution (local_ast | docker)
+    # Sandboxed Code Execution (local_ast | service)
     SANDBOX_MODE: str = "local_ast"
+    SANDBOX_SERVICE_URL: str = "http://sandbox-runner:9000"
+    SANDBOX_INTERNAL_TOKEN: str = ""
     SANDBOX_DOCKER_IMAGE: str = "python:3.13-slim"
 
     # LiveKit WebRTC (for voice/video rooms)
@@ -57,8 +59,10 @@ class Settings(BaseSettings):
                 raise ValueError("Production requires a strong SECRET_KEY (>= 32 chars).")
             if "sqlite" in self.DATABASE_URL:
                 raise ValueError("Production cannot use SQLite; configure PostgreSQL DATABASE_URL.")
-            if self.SANDBOX_MODE != "docker":
-                raise ValueError("Production requires SANDBOX_MODE=docker for isolated code execution.")
+            if self.SANDBOX_MODE != "service":
+                raise ValueError("Production requires SANDBOX_MODE=service for isolated sandbox runner.")
+            if len(self.SANDBOX_INTERNAL_TOKEN) < 16:
+                raise ValueError("Production requires SANDBOX_INTERNAL_TOKEN (>= 16 chars).")
         return self
 
 

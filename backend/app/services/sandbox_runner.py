@@ -4,6 +4,8 @@ import sys
 import tempfile
 import time
 
+import httpx
+
 from app.core.config import settings
 
 BLOCKED_MODULES = {
@@ -35,8 +37,8 @@ def validate_python_sandbox(code: str) -> str | None:
 
 def execute_python_isolated(code: str, timeout_seconds: int = 4) -> dict:
     """
-    Execute Python code either inside an isolated Docker container (no network, read-only FS,
-    128MB RAM, 0.5 CPU, 32 PIDs) when SANDBOX_MODE=docker, or AST-guarded local subprocess in dev.
+    Execute Python code via the dedicated internal sandbox-runner HTTP service when SANDBOX_MODE=service
+    (no Docker socket on API container), or AST-guarded isolated subprocess in local dev/test.
     """
     violation = validate_python_sandbox(code)
     if violation:
@@ -44,44 +46,24 @@ def execute_python_isolated(code: str, timeout_seconds: int = 4) -> dict:
 
     start = time.perf_counter()
 
-    if settings.SANDBOX_MODE == "docker":
+    if settings.SANDBOX_MODE == "service":
         try:
-            proc = subprocess.run(
-                [
-                    "docker", "run", "--rm", "-i",
-                    "--network", "none",
-                    "--read-only",
-                    "--memory", "128m",
-                    "--cpus", "0.5",
-                    "--pids-limit", "32",
-                    "--security-opt", "no-new-privileges:true",
-                    settings.SANDBOX_DOCKER_IMAGE,
-                    "python", "-",
-                ],
-                input=code,
-                capture_output=True,
-                text=True,
-                timeout=timeout_seconds + 2,
-            )
-            duration_ms = int((time.perf_counter() - start) * 1000)
-            output = proc.stdout if proc.returncode == 0 else (proc.stderr or proc.stdout)
-            return {
-                "success": proc.returncode == 0,
-                "stdout": output or "(Execution completed with no stdout)",
-                "execution_time_ms": duration_ms,
-            }
-        except subprocess.TimeoutExpired:
-            return {
-                "success": False,
-                "stdout": f"Container execution timed out (exceeded {timeout_seconds}s limit).",
-                "execution_time_ms": timeout_seconds * 1000,
-            }
+            with httpx.Client(timeout=timeout_seconds + 3.0) as client:
+                resp = client.post(
+                    f"{settings.SANDBOX_SERVICE_URL.rstrip('/')}/execute",
+                    headers={"X-Sandbox-Token": settings.SANDBOX_INTERNAL_TOKEN},
+                    json={"code": code, "timeout_seconds": timeout_seconds},
+                )
+                resp.raise_for_status()
+                data = resp.json()
+                duration_ms = int((time.perf_counter() - start) * 1000)
+                return {
+                    "success": bool(data.get("success", False)),
+                    "stdout": data.get("stdout", ""),
+                    "execution_time_ms": duration_ms,
+                }
         except Exception as exc:
-            return {
-                "success": False,
-                "stdout": f"Docker sandbox error: {exc}",
-                "execution_time_ms": 0,
-            }
+            return {"success": False, "stdout": f"Sandbox service error: {exc}", "execution_time_ms": 0}
 
     # Dev/Test local_ast mode
     try:
