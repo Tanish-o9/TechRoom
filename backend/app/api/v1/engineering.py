@@ -1,14 +1,16 @@
+import ast
 import subprocess
 import sys
 import tempfile
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_optional_current_user
 from app.core.database import get_db
+from app.core.rate_limit import rate_limit
 from app.models.engineering import (
     Challenge,
     ChallengeSubmission,
@@ -21,6 +23,32 @@ from app.models.engineering import (
     SkillEvidence,
 )
 from app.models.user import User
+
+BLOCKED_MODULES = {
+    "os", "subprocess", "sys", "socket", "shutil", "pathlib",
+    "ctypes", "importlib", "urllib", "http", "requests", "builtins",
+}
+BLOCKED_CALLS = {"open", "exec", "eval", "__import__", "compile", "getattr", "globals", "locals"}
+
+
+def _validate_python_sandbox(code: str) -> str | None:
+    """Reject dangerous imports and builtins via AST inspection before subprocess execution."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as exc:
+        return f"SyntaxError: {exc}"
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] in BLOCKED_MODULES:
+                    return f"Security policy violation: import '{alias.name}' is blocked in sandbox."
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            if node.module.split(".")[0] in BLOCKED_MODULES:
+                return f"Security policy violation: import from '{node.module}' is blocked in sandbox."
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in BLOCKED_CALLS:
+                return f"Security policy violation: builtin '{node.func.id}()' is blocked in sandbox."
+    return None
 
 router = APIRouter(prefix="/engineering", tags=["Engineering"])
 
@@ -195,6 +223,18 @@ async def evaluate_challenge_code(
     submitted_code = payload.code
     test_cases = challenge.test_cases or []
 
+    # Security AST check before executing user code
+    violation = _validate_python_sandbox(submitted_code)
+    if violation:
+        return {
+            "challenge_id": challenge.id,
+            "status": "failed",
+            "score": 0,
+            "tests_passed": 0,
+            "tests_total": len(test_cases),
+            "output": violation,
+        }
+
     # Build sandbox evaluation script
     harness_code = submitted_code + "\n\n# --- Test Execution Harness ---\n"
     for idx, tc in enumerate(test_cases):
@@ -202,18 +242,21 @@ async def evaluate_challenge_code(
         harness_code += f"assert {test_expr}, f'Test case {idx + 1} failed: expected {test_expr}'\n"
     harness_code += "print('ALL_TESTS_PASSED')\n"
 
-    # Execute inside subprocess with timeout
+    # Execute inside isolated temp directory with stripped env & timeout
     try:
-        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
-            f.write(harness_code)
-            temp_path = f.name
+        with tempfile.TemporaryDirectory() as tmpdir:
+            temp_path = f"{tmpdir}/eval.py"
+            with open(temp_path, "w", encoding="utf-8") as f:
+                f.write(harness_code)
 
-        proc = subprocess.run(
-            [sys.executable, temp_path],
-            capture_output=True,
-            text=True,
-            timeout=4,
-        )
+            proc = subprocess.run(
+                [sys.executable, temp_path],
+                capture_output=True,
+                text=True,
+                timeout=4,
+                cwd=tmpdir,
+                env={},
+            )
         passed = (proc.returncode == 0) and ("ALL_TESTS_PASSED" in proc.stdout)
         output = proc.stdout if passed else (proc.stderr or proc.stdout)
     except subprocess.TimeoutExpired:
@@ -252,22 +295,36 @@ async def evaluate_challenge_code(
 class SnippetExecuteRequest(BaseModel):
     code: str
 
-@router.post("/execute-snippet")
+@router.post(
+    "/execute-snippet",
+    dependencies=[Depends(rate_limit(max_requests=30, window_seconds=60, key_prefix="exec_snippet"))],
+)
 async def execute_code_snippet(payload: SnippetExecuteRequest):
-    """Execute arbitrary developer Python snippet in isolated sandbox with timeout."""
+    """Execute arbitrary developer Python snippet in isolated sandbox with AST guard and timeout."""
     import time
+    violation = _validate_python_sandbox(payload.code)
+    if violation:
+        return {
+            "success": False,
+            "stdout": violation,
+            "execution_time_ms": 0,
+        }
+
     start = time.perf_counter()
     try:
-        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
-            f.write(payload.code)
-            temp_path = f.name
+        with tempfile.TemporaryDirectory() as tmpdir:
+            temp_path = f"{tmpdir}/snippet.py"
+            with open(temp_path, "w", encoding="utf-8") as f:
+                f.write(payload.code)
 
-        proc = subprocess.run(
-            [sys.executable, temp_path],
-            capture_output=True,
-            text=True,
-            timeout=4,
-        )
+            proc = subprocess.run(
+                [sys.executable, temp_path],
+                capture_output=True,
+                text=True,
+                timeout=4,
+                cwd=tmpdir,
+                env={},
+            )
         duration_ms = int((time.perf_counter() - start) * 1000)
         output = proc.stdout if proc.returncode == 0 else (proc.stderr or proc.stdout)
         return {
@@ -435,14 +492,14 @@ async def get_engineering_stats(
     current_user: User | None = Depends(get_optional_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Aggregate live developer platform statistics from database."""
-    total_missions = len((await db.execute(select(Mission))).scalars().all())
-    total_challenges = len((await db.execute(select(Challenge))).scalars().all())
-    total_projects = len((await db.execute(select(Project))).scalars().all())
-    total_rooms = len((await db.execute(select(EngineeringRoom))).scalars().all())
-    evidence = (await db.execute(select(SkillEvidence))).scalars().all()
-    evidence_count = len(evidence)
-    avg_score = round(sum(e.score for e in evidence) / evidence_count) if evidence_count > 0 else 92
+    """Aggregate live developer platform statistics from database using SQL COUNT/AVG."""
+    total_missions = (await db.execute(select(func.count(Mission.id)))).scalar() or 0
+    total_challenges = (await db.execute(select(func.count(Challenge.id)))).scalar() or 0
+    total_projects = (await db.execute(select(func.count(Project.id)))).scalar() or 0
+    total_rooms = (await db.execute(select(func.count(EngineeringRoom.id)))).scalar() or 0
+    ev_stats = (await db.execute(select(func.count(SkillEvidence.id), func.avg(SkillEvidence.score)))).first()
+    evidence_count = ev_stats[0] if ev_stats and ev_stats[0] else 0
+    avg_score = round(ev_stats[1]) if ev_stats and ev_stats[1] else 92
 
     return {
         "username": current_user.username if current_user else "tanish_dev",

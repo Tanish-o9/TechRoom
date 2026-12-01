@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.rate_limit import rate_limit
 from app.core.security import (
     create_access_token,
     create_refresh_token,
@@ -58,7 +59,12 @@ async def _log_audit(
     )
 
 
-@router.post("/register", response_model=UserProfileResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/register",
+    response_model=UserProfileResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit(max_requests=15, window_seconds=60, key_prefix="auth_register"))],
+)
 async def register(payload: UserRegister, request: Request, db: AsyncSession = Depends(get_db)):
     """Register a new user with default VIEWER role and email verification token."""
     normalized_email = payload.email.strip().lower()
@@ -188,7 +194,11 @@ async def reset_password(payload: ResetPasswordRequest, db: AsyncSession = Depen
     return {"status": "password_updated"}
 
 
-@router.post("/login", response_model=TokenResponse)
+@router.post(
+    "/login",
+    response_model=TokenResponse,
+    dependencies=[Depends(rate_limit(max_requests=20, window_seconds=60, key_prefix="auth_login"))],
+)
 async def login(payload: UserLogin, request: Request, db: AsyncSession = Depends(get_db)):
     """Authenticate user with email and password."""
     normalized_email = payload.email.strip().lower()
