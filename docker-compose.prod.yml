@@ -13,6 +13,8 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+    networks:
+      - internal
 
   redis:
     image: redis:7-alpine
@@ -24,38 +26,68 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+    networks:
+      - internal
 
   qdrant:
     image: qdrant/qdrant:latest
     restart: always
     volumes:
       - qdrant_storage:/qdrant/storage
+    networks:
+      - internal
+
+  sandbox-runner:
+    build:
+      context: ./sandbox_runner
+      dockerfile: Dockerfile
+    restart: always
+    expose:
+      - "9000"
+    environment:
+      - SANDBOX_INTERNAL_TOKEN=${SANDBOX_INTERNAL_TOKEN:?SANDBOX_INTERNAL_TOKEN required}
+      - SANDBOX_DOCKER_IMAGE=${SANDBOX_DOCKER_IMAGE:-python:3.13-slim}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - internal
 
   api:
     build:
       context: ./backend
       dockerfile: Dockerfile
     restart: always
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4
+    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4"
     environment:
       - ENVIRONMENT=production
       - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-techroom}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-techroom}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}
       - REDIS_URL=redis://redis:6379/0
       - CELERY_BROKER_URL=redis://redis:6379/1
       - CELERY_RESULT_BACKEND=redis://redis:6379/2
-      - QDRANT_URL=http://qdrant:6333
+      - QDRANT_URL=${QDRANT_URL:-http://qdrant:6333}
       - SECRET_KEY=${SECRET_KEY:?SECRET_KEY required}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - VIDEO_PROVIDER=${VIDEO_PROVIDER:-cloudflare}
       - CLOUDFLARE_STREAM_ACCOUNT_ID=${CLOUDFLARE_STREAM_ACCOUNT_ID:-}
       - CLOUDFLARE_STREAM_API_TOKEN=${CLOUDFLARE_STREAM_API_TOKEN:-}
-      - SANDBOX_MODE=docker
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      - CLOUDFLARE_WEBHOOK_SECRET=${CLOUDFLARE_WEBHOOK_SECRET:-}
+      - LIVEKIT_API_KEY=${LIVEKIT_API_KEY:-}
+      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:-}
+      - TECHROOM_DOMAIN=${TECHROOM_DOMAIN:?TECHROOM_DOMAIN required}
+      - SANDBOX_MODE=service
+      - SANDBOX_SERVICE_URL=http://sandbox-runner:9000
+      - SANDBOX_INTERNAL_TOKEN=${SANDBOX_INTERNAL_TOKEN:?SANDBOX_INTERNAL_TOKEN required}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      sandbox-runner:
+        condition: service_started
+    networks:
+      - internal
 
   worker:
     build:
@@ -69,13 +101,20 @@ services:
       - REDIS_URL=redis://redis:6379/0
       - CELERY_BROKER_URL=redis://redis:6379/1
       - CELERY_RESULT_BACKEND=redis://redis:6379/2
+      - QDRANT_URL=${QDRANT_URL:-http://qdrant:6333}
       - SECRET_KEY=${SECRET_KEY:?SECRET_KEY required}
-      - SANDBOX_MODE=docker
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - SANDBOX_MODE=service
+      - SANDBOX_SERVICE_URL=http://sandbox-runner:9000
+      - SANDBOX_INTERNAL_TOKEN=${SANDBOX_INTERNAL_TOKEN:?SANDBOX_INTERNAL_TOKEN required}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+    networks:
+      - internal
 
   caddy:
     image: caddy:2-alpine
@@ -83,6 +122,8 @@ services:
     ports:
       - "80:80"
       - "443:443"
+    environment:
+      - TECHROOM_DOMAIN=${TECHROOM_DOMAIN:?TECHROOM_DOMAIN required}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./frontend/dist:/srv/frontend:ro
@@ -90,6 +131,12 @@ services:
       - caddy_config:/config
     depends_on:
       - api
+    networks:
+      - internal
+
+networks:
+  internal:
+    driver: bridge
 
 volumes:
   postgres_data:
