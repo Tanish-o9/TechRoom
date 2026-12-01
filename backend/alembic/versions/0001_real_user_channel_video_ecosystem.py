@@ -9,7 +9,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0001_ecosystem"
-down_revision = None
+down_revision = "0000_base"
 branch_labels = None
 depends_on = None
 
