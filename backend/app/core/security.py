@@ -1,3 +1,4 @@
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import bcrypt
@@ -30,12 +31,13 @@ def create_refresh_token(subject: str, expires_delta: timedelta | None = None) -
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 def create_ws_ticket(user_id: str, username: str, room_id: str, expires_seconds: int = 60) -> str:
-    """Issue a short-lived, single-room WebSocket ticket so long-lived JWTs never appear in WS URLs."""
+    """Issue a short-lived, single-use, single-room WebSocket ticket with unique jti."""
     expire = datetime.now(UTC) + timedelta(seconds=expires_seconds)
     to_encode = {
         "sub": user_id,
         "username": username,
         "room_id": room_id,
+        "jti": uuid.uuid4().hex,
         "type": "ws_ticket",
         "exp": expire,
     }

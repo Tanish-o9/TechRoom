@@ -1,3 +1,4 @@
+import time
 from collections import defaultdict
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
@@ -6,8 +7,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_optional_current_user
-from app.core.database import get_db
-from app.core.rate_limit import rate_limit
+from app.core.database import AsyncSessionLocal, get_db
+from app.core.rate_limit import _get_redis, rate_limit
 from app.core.security import create_ws_ticket, decode_token
 from app.models.engineering import (
     Challenge,
@@ -427,9 +428,35 @@ async def issue_room_ws_ticket(
     return {"ticket": ticket, "expires_in": 60}
 
 
+_consumed_ws_tickets: dict[str, float] = {}
+
+
+async def _consume_ws_ticket(jti: str | None) -> bool:
+    """Ensure every WebSocket ticket is strictly single-use (Redis SET NX EX or local fallback)."""
+    if not jti:
+        return False
+    redis_conn = await _get_redis()
+    if redis_conn is not None:
+        try:
+            was_set = await redis_conn.set(f"ws_ticket:{jti}", "1", ex=90, nx=True)
+            return bool(was_set)
+        except Exception:
+            pass
+
+    now = time.monotonic()
+    # Prune expired local tickets
+    expired = [k for k, exp in _consumed_ws_tickets.items() if exp < now]
+    for k in expired:
+        del _consumed_ws_tickets[k]
+    if jti in _consumed_ws_tickets:
+        return False
+    _consumed_ws_tickets[jti] = now + 90
+    return True
+
+
 @router.websocket("/rooms/{room_id}/ws")
 async def room_websocket(websocket: WebSocket, room_id: str):
-    """Authenticated real-time WebSocket for Engineering Room chat, code sync, and presence."""
+    """Authenticated single-use-ticket WebSocket for Engineering Room chat, code sync, and presence."""
     ticket = websocket.query_params.get("ticket") or websocket.cookies.get("ws_ticket")
     if not ticket:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
@@ -440,11 +467,32 @@ async def room_websocket(websocket: WebSocket, room_id: str):
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
-    verified_user = payload.get("username") or payload.get("sub")
+    # Enforce single-use ticket consumption (prevents replay attacks)
+    if not await _consume_ws_ticket(payload.get("jti")):
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
+    # Verify user is not revoked/deactivated in DB
+    user_id = payload.get("sub")
+    async with AsyncSessionLocal() as db:
+        user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+        if user is not None and not user.is_active:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
+
+    verified_user = payload.get("username") or user_id
     await room_ws_manager.connect(room_id, websocket)
+    msg_timestamps: list[float] = []
     try:
         while True:
             data = await websocket.receive_json()
+            now = time.monotonic()
+            msg_timestamps = [t for t in msg_timestamps if t > now - 5.0]
+            if len(msg_timestamps) >= 20:
+                await websocket.send_json({"type": "error", "detail": "WebSocket message rate limit exceeded."})
+                continue
+            msg_timestamps.append(now)
+
             msg_type = data.get("type", "chat")
             if msg_type == "chat":
                 await room_ws_manager.broadcast(
