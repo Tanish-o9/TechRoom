@@ -477,12 +477,23 @@ async def upsert_room_member(
             )
         )
     ).scalar_one_or_none()
-    is_privileged = (
+    is_owner = (
         room.host_id == current_user.id
-        or (actor_membership is not None and actor_membership.role in {"owner", "moderator"})
+        or (actor_membership is not None and actor_membership.role == "owner")
     )
-    if not is_privileged:
+    is_moderator = actor_membership is not None and actor_membership.role == "moderator"
+    if not (is_owner or is_moderator):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only room owners or moderators can manage members")
+
+    target_user = (await db.execute(select(User).where(User.id == payload.user_id))).scalar_one_or_none()
+    if not target_user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target user not found")
+
+    if payload.role == "owner" and not is_owner:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the room owner may assign or transfer the owner role",
+        )
 
     existing = (
         await db.execute(
@@ -492,6 +503,16 @@ async def upsert_room_member(
             )
         )
     ).scalar_one_or_none()
+    target_is_owner = (
+        payload.user_id == room.host_id
+        or (existing is not None and existing.role == "owner")
+    )
+    if target_is_owner and not is_owner:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Moderators cannot demote or revoke a room owner",
+        )
+
     if existing:
         existing.role = payload.role
     else:
@@ -513,7 +534,18 @@ class _RoomConnectionManager:
         self._listener_task: asyncio.Task | None = None
         self._pubsub = None
         self._stopping: bool = False
+        self.pubsub_connected: bool = False
+        self.last_pubsub_error: str | None = None
         self._redis_getter = redis_getter or _get_redis
+
+    def status(self) -> dict:
+        """Report current multi-worker Pub/Sub health for observability."""
+        return {
+            "worker_id": self.worker_id,
+            "pubsub_connected": self.pubsub_connected,
+            "mode": "multi_worker_pubsub" if self.pubsub_connected else "degraded_local_only",
+            "last_error": self.last_pubsub_error,
+        }
 
     async def start(self) -> None:
         """Start the background Redis Pub/Sub listener task if not already running."""
@@ -524,6 +556,7 @@ class _RoomConnectionManager:
     async def stop(self) -> None:
         """Gracefully shut down the Redis Pub/Sub listener and close subscription."""
         self._stopping = True
+        self.pubsub_connected = False
         if self._listener_task is not None and not self._listener_task.done():
             self._listener_task.cancel()
             try:
@@ -545,19 +578,26 @@ class _RoomConnectionManager:
             try:
                 redis_conn = await self._redis_getter()
                 if redis_conn is None:
+                    self.pubsub_connected = False
+                    self.last_pubsub_error = "Redis unavailable (degraded local-only mode)"
                     await asyncio.sleep(2.0)
                     continue
                 self._pubsub = redis_conn.pubsub()
                 await self._pubsub.psubscribe(self.CHANNEL_PATTERN)
+                self.pubsub_connected = True
+                self.last_pubsub_error = None
                 backoff = 0.5
                 async for raw_msg in self._pubsub.listen():
                     if self._stopping:
                         break
                     await self._handle_pubsub_message(raw_msg)
             except asyncio.CancelledError:
+                self.pubsub_connected = False
                 raise
             except Exception as exc:
-                logger.warning("Redis WS Pub/Sub listener error (reconnecting): %s", exc)
+                self.pubsub_connected = False
+                self.last_pubsub_error = type(exc).__name__
+                logger.error("Redis WS Pub/Sub listener error (degraded to local-only; reconnecting): %s", exc)
                 if self._pubsub is not None:
                     try:
                         await self._pubsub.aclose()
@@ -632,16 +672,26 @@ class _RoomConnectionManager:
     async def broadcast(self, room_id: str, message: dict):
         await self._broadcast_local(room_id, message)
         redis_conn = await self._redis_getter()
-        if redis_conn is not None:
-            envelope = {
-                "event_id": uuid.uuid4().hex,
-                "origin_worker": self.worker_id,
-                "payload": message,
-            }
-            try:
-                await redis_conn.publish(f"{self.CHANNEL_PREFIX}{room_id}", json.dumps(envelope))
-            except Exception as exc:
-                logger.warning("Failed to publish WS room event to Redis: %s", exc)
+        if redis_conn is None:
+            self.pubsub_connected = False
+            self.last_pubsub_error = "Redis unavailable (degraded local-only mode)"
+            logger.warning(
+                "Redis unavailable; WS broadcast for room=%s delivered locally only (cross-worker fanout degraded)",
+                room_id,
+            )
+            return
+
+        envelope = {
+            "event_id": uuid.uuid4().hex,
+            "origin_worker": self.worker_id,
+            "payload": message,
+        }
+        try:
+            await redis_conn.publish(f"{self.CHANNEL_PREFIX}{room_id}", json.dumps(envelope))
+        except Exception as exc:
+            self.pubsub_connected = False
+            self.last_pubsub_error = type(exc).__name__
+            logger.error("Failed to publish WS room event to Redis (cross-worker fanout degraded): %s", exc)
 
 
 room_ws_manager = _RoomConnectionManager()

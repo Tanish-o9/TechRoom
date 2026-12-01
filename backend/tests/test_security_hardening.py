@@ -50,7 +50,7 @@ def test_websocket_ticket_replay_rejected():
                 "password": "StrongPassword123!",
             },
         )
-        assert reg.status_code in (200, 201, 400)
+        assert reg.status_code in (200, 201, 400, 409)
         login = client.post(
             "/api/v1/auth/login",
             json={"email": "replay_user_sec@example.com", "password": "StrongPassword123!"},

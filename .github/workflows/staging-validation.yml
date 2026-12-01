@@ -1,0 +1,91 @@
+name: TechRoom Staging Integration
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  staging-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: techroom
+          POSTGRES_USER: techroom
+          POSTGRES_PASSWORD: staging_pg_password_123
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd="pg_isready -U techroom -d techroom"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - "6379:6379"
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=5
+
+      qdrant:
+        image: qdrant/qdrant:latest
+        ports:
+          - "6333:6333"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: |
+          pip install -r backend/requirements.txt
+          pip install websockets httpx
+
+      - name: Alembic upgrade, downgrade, re-upgrade on PostgreSQL 16
+        env:
+          DATABASE_URL: postgresql+asyncpg://techroom:staging_pg_password_123@127.0.0.1:5432/techroom
+        run: |
+          cd backend
+          alembic upgrade head
+          alembic downgrade 0001_ecosystem
+          alembic upgrade head
+
+      - name: Start sandbox-runner, 2 API workers, and Celery worker
+        env:
+          ENVIRONMENT: production
+          ALLOW_DEV_IN_MEMORY_FALLBACK: "false"
+          SECRET_KEY: staging_super_secret_key_for_ci_validation_only_123456
+          DATABASE_URL: postgresql+asyncpg://techroom:staging_pg_password_123@127.0.0.1:5432/techroom
+          REDIS_URL: redis://127.0.0.1:6379/0
+          CELERY_BROKER_URL: redis://127.0.0.1:6379/1
+          CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/2
+          QDRANT_URL: http://127.0.0.1:6333
+          SANDBOX_MODE: service
+          SANDBOX_SERVICE_URL: http://127.0.0.1:9000
+          SANDBOX_INTERNAL_TOKEN: staging_sandbox_token_1234567890
+        run: |
+          docker pull python:3.13-slim
+          uvicorn app:app --app-dir sandbox_runner --host 127.0.0.1 --port 9000 &
+          uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8001 &
+          uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8002 &
+          celery -A app.workers.celery_app worker --loglevel=info --workdir backend &
+          sleep 5
+
+      - name: Run live staging validation suite
+        env:
+          STAGING_API_1: http://127.0.0.1:8001
+          STAGING_API_2: http://127.0.0.1:8002
+          SANDBOX_SERVICE_URL: http://127.0.0.1:9000
+          SANDBOX_INTERNAL_TOKEN: staging_sandbox_token_1234567890
+        run: |
+          python scripts/staging_validate.py
+          docker ps -a --filter "name=techroom-sbx-" --format "{{.Names}}" | wc -l | grep -q "^0$"

@@ -54,12 +54,16 @@ def test_sec05_ws_rejects_nonexistent_inactive_and_malformed():
                 pass
 
         # 3. Inactive user rejected
-        _, inactive_headers = _register_and_login(client, "sec05_inactive", "sec05_inactive@example.com")
+        import uuid as _uuid
+        inactive_suffix = _uuid.uuid4().hex[:6]
+        _, inactive_headers = _register_and_login(
+            client, f"sec05_inact_{inactive_suffix}", f"sec05_inact_{inactive_suffix}@example.com"
+        )
         inactive_ticket = client.post(f"/api/v1/engineering/rooms/{room_id}/ws-ticket", headers=inactive_headers).json()["ticket"]
 
         async def _deactivate():
             async with AsyncSessionLocal() as db:
-                u = (await db.execute(select(User).where(User.username == "sec05_inactive"))).scalar_one()
+                u = (await db.execute(select(User).where(User.username == f"sec05_inact_{inactive_suffix}"))).scalar_one()
                 u.is_active = False
                 await db.commit()
 
@@ -131,6 +135,108 @@ def test_sec06_private_room_authorization_and_revocation():
         with pytest.raises(WebSocketDisconnect):
             with client.websocket_connect(f"/api/v1/engineering/rooms/{room_id}/ws?ticket={mem_ticket_2}"):
                 pass
+
+
+def test_sec06_role_escalation_and_invalid_target_protection():
+    with TestClient(app) as client:
+        _, owner_h = _register_and_login(client, "role_owner", "role_owner@example.com")
+        _, mod_h = _register_and_login(client, "role_mod", "role_mod@example.com")
+        _, member_h = _register_and_login(client, "role_member", "role_member@example.com")
+        _, outsider_h = _register_and_login(client, "role_outsider", "role_outsider@example.com")
+
+        owner_id = client.get("/api/v1/auth/me", headers=owner_h).json()["id"]
+        mod_id = client.get("/api/v1/auth/me", headers=mod_h).json()["id"]
+        member_id = client.get("/api/v1/auth/me", headers=member_h).json()["id"]
+        outsider_id = client.get("/api/v1/auth/me", headers=outsider_h).json()["id"]
+
+        room_id = client.post(
+            "/api/v1/engineering/rooms",
+            json={"title": "Role Guard Room", "topic": "AuthZ", "visibility": "private"},
+            headers=owner_h,
+        ).json()["id"]
+
+        # Owner promotes mod_id -> moderator and adds member_id -> member
+        assert client.post(
+            f"/api/v1/engineering/rooms/{room_id}/members",
+            json={"user_id": mod_id, "role": "moderator"},
+            headers=owner_h,
+        ).status_code == 200
+
+        # Invalid/nonexistent target user returns 404 (not unhandled DB error)
+        bad_target = client.post(
+            f"/api/v1/engineering/rooms/{room_id}/members",
+            json={"user_id": "nonexistent-user-id-404", "role": "member"},
+            headers=owner_h,
+        )
+        assert bad_target.status_code == 404
+
+        # Moderator CAN manage ordinary members (grant & revoke)
+        assert client.post(
+            f"/api/v1/engineering/rooms/{room_id}/members",
+            json={"user_id": member_id, "role": "member"},
+            headers=mod_h,
+        ).status_code == 200
+        assert client.post(
+            f"/api/v1/engineering/rooms/{room_id}/members",
+            json={"user_id": member_id, "role": "revoked"},
+            headers=mod_h,
+        ).status_code == 200
+
+        # Moderator CANNOT promote themselves to owner
+        self_esc = client.post(
+            f"/api/v1/engineering/rooms/{room_id}/members",
+            json={"user_id": mod_id, "role": "owner"},
+            headers=mod_h,
+        )
+        assert self_esc.status_code == 403
+
+        # Moderator CANNOT promote another user to owner
+        other_esc = client.post(
+            f"/api/v1/engineering/rooms/{room_id}/members",
+            json={"user_id": member_id, "role": "owner"},
+            headers=mod_h,
+        )
+        assert other_esc.status_code == 403
+
+        # Moderator CANNOT demote or revoke the actual room owner
+        demote_owner = client.post(
+            f"/api/v1/engineering/rooms/{room_id}/members",
+            json={"user_id": owner_id, "role": "member"},
+            headers=mod_h,
+        )
+        assert demote_owner.status_code == 403
+        revoke_owner = client.post(
+            f"/api/v1/engineering/rooms/{room_id}/members",
+            json={"user_id": owner_id, "role": "revoked"},
+            headers=mod_h,
+        )
+        assert revoke_owner.status_code == 403
+
+        # Ordinary member and outsider CANNOT change membership roles
+        assert client.post(
+            f"/api/v1/engineering/rooms/{room_id}/members",
+            json={"user_id": member_id, "role": "member"},
+            headers=owner_h,
+        ).status_code == 200
+        assert client.post(
+            f"/api/v1/engineering/rooms/{room_id}/members",
+            json={"user_id": outsider_id, "role": "member"},
+            headers=member_h,
+        ).status_code == 403
+        assert client.post(
+            f"/api/v1/engineering/rooms/{room_id}/members",
+            json={"user_id": outsider_id, "role": "member"},
+            headers=outsider_h,
+        ).status_code == 403
+
+        # Owner CAN legitimately assign/transfer owner role
+        transfer = client.post(
+            f"/api/v1/engineering/rooms/{room_id}/members",
+            json={"user_id": mod_id, "role": "owner"},
+            headers=owner_h,
+        )
+        assert transfer.status_code == 200
+        assert transfer.json()["role"] == "owner"
 
 
 # ==========================================
@@ -341,3 +447,74 @@ def test_arch01_multi_worker_pubsub_fanout_and_loop_prevention():
         assert ws_b.send_json.await_count == 1
 
     asyncio.run(_run_fanout())
+
+
+def test_arch01_pubsub_reconnect_shutdown_and_degraded_observability():
+    async def _run_lifecycle():
+        attempts = 0
+        delivered = asyncio.Event()
+        pubsub_closed = False
+
+        class FakePubSub:
+            def __init__(self, fail_once: bool):
+                self.fail_once = fail_once
+
+            async def psubscribe(self, pattern: str):
+                return None
+
+            async def listen(self):
+                if self.fail_once:
+                    raise ConnectionError("transient redis drop")
+                yield {
+                    "type": "pmessage",
+                    "channel": "techroom:ws:room:room_reconn",
+                    "data": '{"event_id":"ev1","origin_worker":"remote_w","payload":{"type":"chat","text":"recovered"}}',
+                }
+                delivered.set()
+                await asyncio.sleep(10)
+
+            async def aclose(self):
+                nonlocal pubsub_closed
+                pubsub_closed = True
+
+        class FakeRedis:
+            def pubsub(self):
+                nonlocal attempts
+                attempts += 1
+                return FakePubSub(fail_once=(attempts == 1))
+
+            async def publish(self, channel: str, msg: str):
+                raise ConnectionError("publish outage")
+
+        async def _get_redis_inst():
+            return FakeRedis()
+
+        mgr = _RoomConnectionManager(redis_getter=_get_redis_inst)
+        ws = MagicMock()
+        ws.send_json = AsyncMock()
+        mgr.active_connections["room_reconn"].append(ws)
+
+        await mgr.start()
+        await asyncio.wait_for(delivered.wait(), timeout=3.0)
+        assert attempts >= 2
+        assert mgr.status()["mode"] == "multi_worker_pubsub"
+        ws.send_json.assert_awaited_with({"type": "chat", "text": "recovered"})
+
+        # Publish failure marks status degraded_local_only (observable!)
+        await mgr.broadcast("room_reconn", {"type": "chat", "text": "local_only"})
+        assert mgr.status()["mode"] == "degraded_local_only"
+        assert mgr.status()["last_error"] == "ConnectionError"
+
+        await mgr.stop()
+        assert pubsub_closed is True
+        assert mgr.status()["pubsub_connected"] is False
+
+    asyncio.run(_run_lifecycle())
+
+    # Health readiness exposes ws_pubsub observability without internal exception leaks
+    with TestClient(app) as client:
+        ready = client.get("/api/v1/health/ready")
+        assert ready.status_code == 200
+        body = ready.json()
+        assert "ws_pubsub" in body
+        assert body["ws_pubsub"]["mode"] in {"multi_worker_pubsub", "degraded_local_only"}
