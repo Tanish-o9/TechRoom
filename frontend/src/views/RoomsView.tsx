@@ -68,26 +68,38 @@ export const RoomsView: React.FC = () => {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const wsUrl = `${proto}//${window.location.host}/api/v1/engineering/rooms/${activeRoom.id}/ws`;
 
-    const connect = () => {
-      const ws = new WebSocket(wsUrl);
-      wsRef.current = ws;
-      ws.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(event.data);
-          if (msg.type === "presence") {
-            setLiveParticipants(msg.participants || 1);
-          } else if (msg.type === "chat") {
-            setChatLog((prev) => [...prev, { user: msg.user, text: msg.text }]);
+    const connect = async () => {
+      const token = localStorage.getItem("techroom_token");
+      if (!token) return;
+      try {
+        const ticketRes = await fetch(`/api/v1/engineering/rooms/${activeRoom.id}/ws-ticket`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!ticketRes.ok) return;
+        const { ticket } = await ticketRes.json();
+        const ws = new WebSocket(`${wsUrl}?ticket=${encodeURIComponent(ticket)}`);
+        wsRef.current = ws;
+        ws.onmessage = (event) => {
+          try {
+            const msg = JSON.parse(event.data);
+            if (msg.type === "presence") {
+              setLiveParticipants(msg.participants || 1);
+            } else if (msg.type === "chat") {
+              setChatLog((prev) => [...prev, { user: msg.user, text: msg.text }]);
+            }
+          } catch {
+            // ignore malformed frames
           }
-        } catch {
-          // ignore malformed frames
-        }
-      };
-      ws.onclose = () => {
-        if (!closedByUser) {
-          setTimeout(connect, 3000);
-        }
-      };
+        };
+        ws.onclose = () => {
+          if (!closedByUser) {
+            setTimeout(connect, 3000);
+          }
+        };
+      } catch {
+        // ignore ticket fetch errors
+      }
     };
 
     connect();

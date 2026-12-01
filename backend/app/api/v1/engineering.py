@@ -5,9 +5,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_optional_current_user
+from app.api.deps import get_current_user, get_optional_current_user
 from app.core.database import get_db
 from app.core.rate_limit import rate_limit
+from app.core.security import create_ws_ticket, decode_token
 from app.models.engineering import (
     Challenge,
     ChallengeSubmission,
@@ -412,9 +413,34 @@ class _RoomConnectionManager:
 room_ws_manager = _RoomConnectionManager()
 
 
+@router.post("/rooms/{room_id}/ws-ticket")
+async def issue_room_ws_ticket(
+    room_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Issue a short-lived (60s) WebSocket ticket scoped to an engineering room."""
+    room = (await db.execute(select(EngineeringRoom).where(EngineeringRoom.id == room_id))).scalar_one_or_none()
+    if not room:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Room not found")
+    ticket = create_ws_ticket(user_id=current_user.id, username=current_user.username, room_id=room_id)
+    return {"ticket": ticket, "expires_in": 60}
+
+
 @router.websocket("/rooms/{room_id}/ws")
 async def room_websocket(websocket: WebSocket, room_id: str):
-    """Real-time WebSocket for Engineering Room chat, code sync, and participant presence."""
+    """Authenticated real-time WebSocket for Engineering Room chat, code sync, and presence."""
+    ticket = websocket.query_params.get("ticket") or websocket.cookies.get("ws_ticket")
+    if not ticket:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
+    payload = decode_token(ticket)
+    if not payload or payload.get("type") != "ws_ticket" or payload.get("room_id") != room_id:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
+    verified_user = payload.get("username") or payload.get("sub")
     await room_ws_manager.connect(room_id, websocket)
     try:
         while True:
@@ -423,12 +449,12 @@ async def room_websocket(websocket: WebSocket, room_id: str):
             if msg_type == "chat":
                 await room_ws_manager.broadcast(
                     room_id,
-                    {"type": "chat", "user": data.get("user", "developer"), "text": data.get("text", "")},
+                    {"type": "chat", "user": verified_user, "text": str(data.get("text", ""))[:2000]},
                 )
             elif msg_type == "code_sync":
                 await room_ws_manager.broadcast(
                     room_id,
-                    {"type": "code_sync", "user": data.get("user", "developer"), "code": data.get("code", "")},
+                    {"type": "code_sync", "user": verified_user, "code": str(data.get("code", ""))[:50000]},
                 )
     except WebSocketDisconnect:
         await room_ws_manager.disconnect(room_id, websocket)
