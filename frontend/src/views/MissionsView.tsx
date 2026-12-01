@@ -118,7 +118,7 @@ export const MissionsView: React.FC<MissionsViewProps> = ({
           setMissions(formatted);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }, []);
 
   const activeMission = missions.find((m) => m.id === activeMissionId);
@@ -147,7 +147,7 @@ export const MissionsView: React.FC<MissionsViewProps> = ({
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ completed: newStatus }),
-    }).catch(() => {});
+    }).catch(() => { });
   };
 
   const handleAskMentor = async (e: React.FormEvent) => {
@@ -266,16 +266,15 @@ export const MissionsView: React.FC<MissionsViewProps> = ({
                     <div
                       key={task.id}
                       onClick={() => toggleTask(task.id)}
-                      className={`flex items-start gap-3 p-3 rounded-lg border cursor-pointer transition ${
-                        task.completed
+                      className={`flex items-start gap-3 p-3 rounded-lg border cursor-pointer transition ${task.completed
                           ? "bg-[#121622] border-emerald-500/30 text-zinc-300"
                           : "bg-[#141722] hover:bg-[#181c28] border-[#222738] text-zinc-100"
-                      }`}
+                        }`}
                     >
                       <input
                         type="checkbox"
                         checked={task.completed}
-                        onChange={() => {}} // handled by parent div
+                        onChange={() => { }} // handled by parent div
                         className="mt-0.5 rounded border-zinc-700 text-blue-600 focus:ring-0 cursor-pointer"
                       />
                       <span className={`text-xs ${task.completed ? "line-through text-zinc-500" : "font-medium"}`}>
@@ -301,11 +300,10 @@ export const MissionsView: React.FC<MissionsViewProps> = ({
                   {aiMentorLog.map((msg, i) => (
                     <div
                       key={i}
-                      className={`p-3 rounded-lg text-xs leading-relaxed ${
-                        msg.sender === "user"
+                      className={`p-3 rounded-lg text-xs leading-relaxed ${msg.sender === "user"
                           ? "bg-[#181c28] text-zinc-200 ml-4 border border-[#23293a]"
                           : "bg-[#121524] text-zinc-300 mr-4 border border-indigo-500/20"
-                      }`}
+                        }`}
                     >
                       {msg.text}
                     </div>

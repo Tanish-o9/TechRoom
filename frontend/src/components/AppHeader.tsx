@@ -7,8 +7,11 @@ import {
   ShieldCheck,
   Terminal,
   Keyboard,
+  LogIn,
+  LogOut,
+  Tv,
 } from "lucide-react";
-import { AppView } from "../types";
+import { AppView, UserSession } from "../types";
 
 interface AppHeaderProps {
   onOpenCommandPalette: () => void;
@@ -18,6 +21,10 @@ interface AppHeaderProps {
   searchQuery: string;
   onSearchChange: (q: string) => void;
   onSearchSubmit: (e: React.FormEvent) => void;
+  userSession: UserSession | null;
+  onOpenAuth: (mode: "login" | "register") => void;
+  onOpenChannelWizard: () => void;
+  onLogout: () => void;
 }
 
 export const AppHeader: React.FC<AppHeaderProps> = ({
@@ -28,6 +35,10 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   searchQuery,
   onSearchChange,
   onSearchSubmit,
+  userSession,
+  onOpenAuth,
+  onOpenChannelWizard,
+  onLogout,
 }) => {
   return (
     <header className="sticky top-0 z-40 h-14 bg-[#0c0e14]/90 backdrop-blur-md border-b border-[#1e2230] px-4 flex items-center justify-between gap-4">
@@ -56,51 +67,80 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
 
       {/* Right Action Icons & Badges */}
       <div className="flex items-center gap-2 sm:gap-3">
-        {/* Scope Guard Status Badge */}
-        <div className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[11px] font-medium">
+        <div className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[11px] font-medium">
           <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-          <span>Scope Guard Active</span>
+          <span>Scope Guard</span>
         </div>
 
-        {/* Quick Launch IDE */}
         <button
           onClick={() => onNavigate("build")}
           className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#151824] hover:bg-[#1c2132] border border-[#24293a] text-zinc-300 hover:text-white text-xs font-medium transition"
-          title="Open Build Workspace IDE"
         >
           <Terminal className="w-3.5 h-3.5 text-blue-400" />
           <span>IDE</span>
         </button>
 
-        {/* AI Assistant Trigger */}
         <button
           onClick={onOpenAIAssistant}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/30 text-indigo-300 text-xs font-medium transition"
-          title="Open AI Engineering Assistant"
+          className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/30 text-indigo-300 text-xs font-medium transition"
         >
           <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-          <span className="hidden sm:inline">AI Copilot</span>
+          <span>AI Copilot</span>
         </button>
 
-        {/* Create / Upload */}
-        <button
-          onClick={onOpenUploadModal}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-sm transition"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">New</span>
-        </button>
+        {userSession ? (
+          <>
+            {userSession.has_channel ? (
+              <button
+                onClick={onOpenUploadModal}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-sm transition"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Upload</span>
+              </button>
+            ) : (
+              <button
+                onClick={onOpenChannelWizard}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-sm transition"
+              >
+                <Tv className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Create Your Channel</span>
+              </button>
+            )}
 
-        {/* Notifications */}
-        <div className="relative">
-          <button
-            className="p-2 rounded-lg text-zinc-400 hover:text-zinc-200 hover:bg-[#161a26] border border-transparent hover:border-[#222738] transition"
-            aria-label="Notifications"
-          >
-            <Bell className="w-4 h-4" />
-          </button>
-          <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-blue-500 ring-2 ring-[#0c0e14]" />
-        </div>
+            <button
+              onClick={() => onNavigate("settings")}
+              className="p-2 rounded-lg text-zinc-400 hover:text-zinc-200 hover:bg-[#161a26] transition"
+              title="Notifications & Account"
+            >
+              <Bell className="w-4 h-4" />
+            </button>
+
+            <button
+              onClick={onLogout}
+              className="p-2 rounded-lg text-zinc-400 hover:text-red-400 hover:bg-[#161a26] transition"
+              title="Sign Out"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </>
+        ) : (
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => onOpenAuth("login")}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#151824] hover:bg-[#1c2132] border border-[#24293a] text-zinc-200 text-xs font-medium transition"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span>Sign In</span>
+            </button>
+            <button
+              onClick={() => onOpenAuth("register")}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition"
+            >
+              <span>Sign Up</span>
+            </button>
+          </div>
+        )}
       </div>
     </header>
   );

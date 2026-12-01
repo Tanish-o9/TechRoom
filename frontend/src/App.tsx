@@ -3,6 +3,8 @@ import { AppSidebar } from "./components/AppSidebar";
 import { AppHeader } from "./components/AppHeader";
 import { CommandPalette } from "./components/CommandPalette";
 import { UploadModal } from "./components/UploadModal";
+import { AuthModal } from "./components/AuthModal";
+import { ChannelWizardModal } from "./components/ChannelWizardModal";
 import { HomeView } from "./views/HomeView";
 import { ExploreView } from "./views/ExploreView";
 import { WatchView } from "./views/WatchView";
@@ -14,14 +16,81 @@ import { ChallengesView } from "./views/ChallengesView";
 import { PassportView } from "./views/PassportView";
 import { RoomsView } from "./views/RoomsView";
 import { CreatorView } from "./views/CreatorView";
+import { ChannelView } from "./views/ChannelView";
 import { SettingsView } from "./views/SettingsView";
-import { Video, SummaryData, AppView } from "./types";
+import { Video, SummaryData, AppView, UserSession, ChannelDetail } from "./types";
 
 export default function App() {
-  const [currentView, setCurrentView] = useState<AppView>("home");
+  const [currentView, setCurrentView] = useState<AppView>(() => {
+    const path = window.location.pathname;
+    return path.startsWith("/channel/") ? "channel" : "home";
+  });
+  const [activeChannelHandle, setActiveChannelHandle] = useState<string>(() => {
+    const path = window.location.pathname;
+    return path.startsWith("/channel/") ? path.replace("/channel/", "").split("/")[0] : "";
+  });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<"login" | "register" | "verify">("login");
+  const [channelWizardOpen, setChannelWizardOpen] = useState(false);
+
+  // Real Authenticated User & Channels state
+  const [userSession, setUserSession] = useState<UserSession | null>(null);
+  const [myChannels, setMyChannels] = useState<ChannelDetail[]>([]);
+  const [studioRefresh, setStudioRefresh] = useState(0);
+
+  const loadUserSession = async () => {
+    const token = localStorage.getItem("techroom_token");
+    if (!token) {
+      setUserSession(null);
+      setMyChannels([]);
+      return;
+    }
+    try {
+      const res = await fetch("/api/v1/auth/profile", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setUserSession(data);
+        const chRes = await fetch("/api/v1/channels/me", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (chRes.ok) {
+          setMyChannels(await chRes.json());
+        }
+      } else {
+        localStorage.removeItem("techroom_token");
+        setUserSession(null);
+        setMyChannels([]);
+      }
+    } catch {
+      // keep existing
+    }
+  };
+
+  useEffect(() => {
+    loadUserSession();
+    const onPopState = () => {
+      const path = window.location.pathname;
+      if (path.startsWith("/channel/")) {
+        setActiveChannelHandle(path.replace("/channel/", "").split("/")[0]);
+        setCurrentView("channel");
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  const openPublicChannel = (handle: string) => {
+    const clean = handle.replace(/^@/, "");
+    setActiveChannelHandle(clean);
+    setCurrentView("channel");
+    window.history.pushState({}, "", `/channel/${clean}`);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
 
   // Video catalogue state
   const [videos, setVideos] = useState<Video[]>([]);
@@ -151,31 +220,41 @@ export default function App() {
   };
 
   const handleToggleLike = (videoId: string) => {
+    const token = localStorage.getItem("techroom_token");
+    if (!token) {
+      setAuthModalMode("login");
+      setAuthModalOpen(true);
+      return;
+    }
     setLikedVideoIds((prev) => {
       const next = new Set(prev);
       if (next.has(videoId)) next.delete(videoId);
       else next.add(videoId);
       return next;
     });
-    try {
-      fetch(`/api/v1/videos/${videoId}/like`, { method: "POST" }).catch(() => {});
-    } catch {
-      // ignore
-    }
+    fetch(`/api/v1/videos/${videoId}/like`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    }).catch(() => {});
   };
 
   const handleToggleSave = (videoId: string) => {
+    const token = localStorage.getItem("techroom_token");
+    if (!token) {
+      setAuthModalMode("login");
+      setAuthModalOpen(true);
+      return;
+    }
     setSavedVideoIds((prev) => {
       const next = new Set(prev);
       if (next.has(videoId)) next.delete(videoId);
       else next.add(videoId);
       return next;
     });
-    try {
-      fetch(`/api/v1/videos/${videoId}/save`, { method: "POST" }).catch(() => {});
-    } catch {
-      // ignore
-    }
+    fetch(`/api/v1/videos/${videoId}/save`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    }).catch(() => {});
   };
 
   const handleToggleSubscribe = (handle: string) => {
@@ -198,12 +277,40 @@ export default function App() {
       {/* Top Header */}
       <AppHeader
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-        onOpenUploadModal={() => setUploadModalOpen(true)}
+        onOpenUploadModal={() => {
+          if (!userSession) {
+            setAuthModalMode("login");
+            setAuthModalOpen(true);
+          } else if (!userSession.has_channel) {
+            setChannelWizardOpen(true);
+          } else {
+            setUploadModalOpen(true);
+          }
+        }}
         onOpenAIAssistant={() => setCurrentView("research")}
         onNavigate={(v) => setCurrentView(v)}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         onSearchSubmit={handleSearchSubmit}
+        userSession={userSession}
+        onOpenAuth={(mode) => {
+          setAuthModalMode(mode);
+          setAuthModalOpen(true);
+        }}
+        onOpenChannelWizard={() => {
+          if (!userSession) {
+            setAuthModalMode("login");
+            setAuthModalOpen(true);
+          } else {
+            setChannelWizardOpen(true);
+          }
+        }}
+        onLogout={() => {
+          localStorage.removeItem("techroom_token");
+          localStorage.removeItem("techroom_refresh");
+          setUserSession(null);
+          setMyChannels([]);
+        }}
       />
 
       {/* Main Body Shell: Sidebar + Content */}
@@ -222,6 +329,12 @@ export default function App() {
           collapsed={sidebarCollapsed}
           onToggleCollapse={() => setSidebarCollapsed(!sidebarCollapsed)}
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          userSession={userSession}
+          onOpenAuth={(mode) => {
+            setAuthModalMode(mode);
+            setAuthModalOpen(true);
+          }}
+          onOpenChannelWizard={() => setChannelWizardOpen(true)}
         />
 
         {/* Center / Main Scrollable Canvas */}
@@ -291,13 +404,40 @@ export default function App() {
 
           {currentView === "creator" && (
             <CreatorView
-              videos={videos}
               onOpenUploadModal={() => setUploadModalOpen(true)}
               onOpenVideo={handleOpenVideo}
+              onOpenChannelWizard={() => setChannelWizardOpen(true)}
+              onOpenPublicChannel={openPublicChannel}
+              onRequireAuth={() => {
+                setAuthModalMode("login");
+                setAuthModalOpen(true);
+              }}
+              refreshTrigger={studioRefresh}
             />
           )}
 
-          {(currentView === "settings" || currentView === "memory") && <SettingsView />}
+          {currentView === "channel" && activeChannelHandle && (
+            <ChannelView
+              handle={activeChannelHandle}
+              onOpenVideo={handleOpenVideo}
+              onRequireAuth={() => {
+                setAuthModalMode("login");
+                setAuthModalOpen(true);
+              }}
+            />
+          )}
+
+          {(currentView === "settings" || currentView === "memory") && (
+            <SettingsView
+              userSession={userSession}
+              onProfileUpdated={loadUserSession}
+              onOpenAuth={(mode) => {
+                setAuthModalMode(mode);
+                setAuthModalOpen(true);
+              }}
+              onOpenChannelWizard={() => setChannelWizardOpen(true)}
+            />
+          )}
         </main>
       </div>
 
@@ -312,8 +452,34 @@ export default function App() {
       <UploadModal
         isOpen={uploadModalOpen}
         onClose={() => setUploadModalOpen(false)}
+        channelId={myChannels[0]?.id}
+        onRequireChannel={() => setChannelWizardOpen(true)}
         onVideoCreated={(newVid) => {
-          setVideos([newVid, ...videos]);
+          setVideos((prev) => [newVid, ...prev]);
+          setStudioRefresh((r) => r + 1);
+        }}
+      />
+
+      {/* Authentication & Email Verification Modal */}
+      <AuthModal
+        isOpen={authModalOpen}
+        initialMode={authModalMode}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthenticated={() => {
+          loadUserSession();
+          setStudioRefresh((r) => r + 1);
+        }}
+      />
+
+      {/* 4-Step Channel Creation Wizard */}
+      <ChannelWizardModal
+        isOpen={channelWizardOpen}
+        onClose={() => setChannelWizardOpen(false)}
+        onChannelCreated={(newChan) => {
+          setMyChannels((prev) => [...prev, newChan]);
+          loadUserSession();
+          setCurrentView("creator");
+          setStudioRefresh((r) => r + 1);
         }}
       />
     </div>

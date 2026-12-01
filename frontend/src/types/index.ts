@@ -15,6 +15,7 @@ export interface Video {
   channel_handle?: string;
   channel_avatar?: string;
   difficulty?: "Beginner" | "Intermediate" | "Advanced";
+  duplicate_flag?: boolean;
 }
 
 export interface Chapter {
@@ -130,4 +131,45 @@ export type AppView =
   | "rooms"
   | "passport"
   | "creator"
+  | "channel"
   | "settings";
+
+export interface UserSession {
+  user_id: string;
+  email: string;
+  username: string;
+  role: string;
+  email_verified: boolean;
+  display_name?: string;
+  bio?: string;
+  avatar_url?: string;
+  expertise?: string[];
+  website_url?: string;
+  social_links?: Record<string, string>;
+  has_channel: boolean;
+  channels_count: number;
+}
+
+export interface ChannelDetail {
+  id: string;
+  owner_id: string;
+  handle: string;
+  title: string;
+  description?: string;
+  avatar_url?: string;
+  banner_url?: string;
+  category: string;
+  creator_display_name?: string;
+  expertise: string[];
+  website_url?: string;
+  social_links: Record<string, string>;
+  is_verified: boolean;
+  subscribers_count: number;
+  published_videos_count: number;
+  created_at?: string;
+  is_subscribed?: boolean;
+  videos?: Video[];
+  popular_videos?: Video[];
+  playlists?: Array<{ id: string; title: string; description?: string }>;
+}
+
