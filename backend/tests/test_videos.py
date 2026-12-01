@@ -114,8 +114,8 @@ async def test_channel_and_video_lifecycle(client):
     assert hist_list.status_code == 200
     assert len(hist_list.json()) == 1
 
-    # 14. Subscribe to channel
-    sub_res = await client.post(f"/api/v1/videos/channels/{channel_id}/subscribe", headers=auth_headers)
+    # 14. Subscribe to channel (canonical /api/v1/channels/{id}/subscribe)
+    sub_res = await client.post(f"/api/v1/channels/{channel_id}/subscribe", headers=auth_headers)
     assert sub_res.status_code == 200
     assert sub_res.json()["subscribed"] is True
 

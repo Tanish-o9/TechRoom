@@ -46,8 +46,8 @@ async def test_ai_enrichment_and_rag(client):
     )
     video_id = vid.json()["video_id"]
 
-    # 1. Trigger AI asset generation
-    proc_res = await client.post(f"/api/v1/ai/process/{video_id}")
+    # 1. Trigger AI asset generation (requires authenticated channel owner)
+    proc_res = await client.post(f"/api/v1/ai/process/{video_id}", headers=headers)
     assert proc_res.status_code == 200
     assert proc_res.json()["status"] == "processed"
 

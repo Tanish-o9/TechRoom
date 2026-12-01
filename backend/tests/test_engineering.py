@@ -127,7 +127,25 @@ async def test_scope_check_and_direct_video(client):
     assert good.status_code == 200
     assert good.json()["decision"] == "approved"
 
-    # 3. Direct video upload creation
+    # 3. Unauthenticated direct video upload rejected (401)
+    unauth_vid = await client.post(
+        "/api/v1/videos/direct",
+        json={"title": "Zero-Copy Linux Networking with eBPF and XDP", "category": "DevOps"},
+    )
+    assert unauth_vid.status_code == 401
+
+    # 4. Authenticated creator direct video upload
+    await client.post(
+        "/api/v1/auth/register",
+        json={"email": "ebpf@techroom.io", "username": "ebpf_dev", "password": "Password123!"},
+    )
+    login_res = await client.post("/api/v1/auth/login", json={"email": "ebpf@techroom.io", "password": "Password123!"})
+    headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+    await client.post(
+        "/api/v1/channels",
+        json={"handle": "ebpf_lab", "title": "eBPF Lab", "community_guidelines_accepted": True},
+        headers=headers,
+    )
     vid = await client.post(
         "/api/v1/videos/direct",
         json={
@@ -136,6 +154,7 @@ async def test_scope_check_and_direct_video(client):
             "category": "DevOps",
             "tags": "ebpf,xdp,linux,kernel",
         },
+        headers=headers,
     )
     assert vid.status_code == 201
     assert vid.json()["title"] == "Zero-Copy Linux Networking with eBPF and XDP"
