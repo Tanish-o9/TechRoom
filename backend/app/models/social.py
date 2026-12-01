@@ -1,4 +1,4 @@
-from sqlalchemy import ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import BaseModel
@@ -13,6 +13,7 @@ class Comment(BaseModel):
     content: Mapped[str] = mapped_column(Text)
     timestamp_seconds: Mapped[int | None] = mapped_column(nullable=True)
 
+
 class VideoReaction(BaseModel):
     """Developer like/reaction on a video."""
     __tablename__ = "video_reactions"
@@ -22,6 +23,7 @@ class VideoReaction(BaseModel):
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     reaction_type: Mapped[str] = mapped_column(String(20), default="like")
 
+
 class ChannelSubscription(BaseModel):
     """User channel subscription."""
     __tablename__ = "channel_subscriptions"
@@ -30,12 +32,14 @@ class ChannelSubscription(BaseModel):
     channel_id: Mapped[str] = mapped_column(ForeignKey("channels.id", ondelete="CASCADE"), index=True)
     subscriber_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
 
+
 class WatchHistory(BaseModel):
     """User video watch history."""
     __tablename__ = "watch_history"
 
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     video_id: Mapped[str] = mapped_column(ForeignKey("videos.id", ondelete="CASCADE"), index=True)
+
 
 class SavedVideo(BaseModel):
     """Saved developer tutorials (Library/Watch Later)."""
@@ -44,3 +48,35 @@ class SavedVideo(BaseModel):
 
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     video_id: Mapped[str] = mapped_column(ForeignKey("videos.id", ondelete="CASCADE"), index=True)
+
+
+class Playlist(BaseModel):
+    """User or channel curated playlist."""
+    __tablename__ = "playlists"
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    channel_id: Mapped[str | None] = mapped_column(ForeignKey("channels.id", ondelete="SET NULL"), nullable=True, index=True)
+    title: Mapped[str] = mapped_column(String(150))
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    visibility: Mapped[str] = mapped_column(String(20), default="public")  # public, unlisted, private
+
+
+class PlaylistVideo(BaseModel):
+    """Unique playlist-to-video relationship."""
+    __tablename__ = "playlist_videos"
+    __table_args__ = (UniqueConstraint("playlist_id", "video_id", name="uq_playlist_video"),)
+
+    playlist_id: Mapped[str] = mapped_column(ForeignKey("playlists.id", ondelete="CASCADE"), index=True)
+    video_id: Mapped[str] = mapped_column(ForeignKey("videos.id", ondelete="CASCADE"), index=True)
+    position: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class Notification(BaseModel):
+    """User notifications for subscriptions, moderation, and processing."""
+    __tablename__ = "notifications"
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    message: Mapped[str] = mapped_column(Text)
+    is_read: Mapped[bool] = mapped_column(Boolean, default=False)
+    link_url: Mapped[str | None] = mapped_column(String(500), nullable=True)

@@ -13,24 +13,51 @@ from app.models.engineering import (
     SystemCaseStudy,
 )
 from app.models.outbox import IdempotencyKey, OutboxEvent, ProviderEvent
-from app.models.social import ChannelSubscription, Comment, SavedVideo, VideoReaction, WatchHistory
-from app.models.user import User
-from app.models.video import Channel, Video
+from app.models.social import (
+    ChannelSubscription,
+    Comment,
+    Notification,
+    Playlist,
+    PlaylistVideo,
+    SavedVideo,
+    VideoReaction,
+    WatchHistory,
+)
+from app.models.user import AuditLog, User, UserProfile
+from app.models.video import (
+    Channel,
+    ChannelMember,
+    ChannelSetting,
+    ContentModeration,
+    CreatorAnalytic,
+    UploadSession,
+    Video,
+    VideoAsset,
+    VideoProcessingJob,
+)
 
 __all__ = [
+    "AuditLog",
     "BaseModel",
     "Challenge",
     "ChallengeSubmission",
     "Channel",
+    "ChannelMember",
+    "ChannelSetting",
     "ChannelSubscription",
     "Comment",
+    "ContentModeration",
+    "CreatorAnalytic",
     "EngineeringRoom",
     "IdempotencyKey",
     "LLMCall",
     "Mission",
     "MissionProgress",
+    "Notification",
     "OutboxEvent",
     "PersonalMemory",
+    "Playlist",
+    "PlaylistVideo",
     "Project",
     "ProviderEvent",
     "RoomMessage",
@@ -39,9 +66,13 @@ __all__ = [
     "SkillEvidence",
     "SystemCaseStudy",
     "TranscriptChunk",
+    "UploadSession",
     "User",
+    "UserProfile",
     "Video",
+    "VideoAsset",
     "VideoChapter",
+    "VideoProcessingJob",
     "VideoReaction",
     "VideoSummary",
     "WatchHistory",
