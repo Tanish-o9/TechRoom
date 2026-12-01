@@ -1,0 +1,156 @@
+name: Phase 4.1 Live Validation & PG16 Benchmark
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  live-integration-and-benchmark:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: techroom
+          POSTGRES_USER: techroom
+          POSTGRES_PASSWORD: live_pg_password_123
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd="pg_isready -U techroom -d techroom"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - "6379:6379"
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=5
+
+      qdrant:
+        image: qdrant/qdrant:latest
+        ports:
+          - "6333:6333"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Install dependencies & DB/Redis client tools
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client redis-tools
+          pip install -r backend/requirements.txt
+          pip install httpx websockets
+
+      - name: Wait for PostgreSQL 16, Redis 7, and Qdrant readiness
+        env:
+          PGPASSWORD: live_pg_password_123
+        run: |
+          for i in $(seq 1 30); do
+            if pg_isready -h 127.0.0.1 -p 5432 -U techroom -d techroom \
+               && [ "$(redis-cli -h 127.0.0.1 -p 6379 ping)" = "PONG" ] \
+               && curl -fsS http://127.0.0.1:6333/readyz > /dev/null; then
+              echo "PostgreSQL 16, Redis 7, and Qdrant are ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "ERROR: Service readiness timeout"
+          exit 1
+
+      - name: Run Alembic migrations (0000 -> 0003)
+        env:
+          DATABASE_URL: postgresql+asyncpg://techroom:live_pg_password_123@127.0.0.1:5432/techroom
+        run: |
+          cd backend
+          alembic upgrade head
+
+      - name: Start 2 independent API workers, 4-worker benchmark API, and Celery worker
+        env:
+          ENVIRONMENT: staging
+          ALLOW_DEV_IN_MEMORY_FALLBACK: "false"
+          SECRET_KEY: live_ci_super_secret_key_for_phase_4_1_validation_1234
+          DATABASE_URL: postgresql+asyncpg://techroom:live_pg_password_123@127.0.0.1:5432/techroom
+          REDIS_URL: redis://127.0.0.1:6379/0
+          CELERY_BROKER_URL: redis://127.0.0.1:6379/1
+          CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/2
+          QDRANT_URL: http://127.0.0.1:6333
+          SANDBOX_MODE: service
+          SANDBOX_SERVICE_URL: http://127.0.0.1:9000
+          SANDBOX_INTERNAL_TOKEN: live_ci_sandbox_token_1234567890
+          VIDEO_PROVIDER: mock
+        run: |
+          uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8001 > /tmp/w1.log 2>&1 &
+          echo $! > /tmp/w1.pid
+          uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8002 > /tmp/w2.log 2>&1 &
+          echo $! > /tmp/w2.pid
+          uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000 --workers 4 > /tmp/w4.log 2>&1 &
+          echo $! > /tmp/w4.pid
+          (cd backend && celery -A app.worker.celery_app worker --loglevel=info > /tmp/celery.log 2>&1) &
+          echo $! > /tmp/celery.pid
+
+          for port in 8001 8002 8000; do
+            ok=0
+            for i in $(seq 1 30); do
+              if curl -fsS "http://127.0.0.1:${port}/api/v1/health/ready" | grep -q "multi_worker_pubsub"; then
+                ok=1
+                break
+              fi
+              sleep 1
+            done
+            if [ "$ok" -ne 1 ]; then
+              echo "ERROR: API on port $port failed readiness"
+              exit 1
+            fi
+          done
+          kill -0 "$(cat /tmp/celery.pid)"
+
+      - name: Run Live Qdrant RAG, Logout Revocation, Social & Provider Checks
+        env:
+          PYTHONPATH: backend
+          STAGING_API_1: http://127.0.0.1:8001
+          STAGING_API_2: http://127.0.0.1:8002
+          QDRANT_URL: http://127.0.0.1:6333
+          CLOUDFLARE_STREAM_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_STREAM_ACCOUNT_ID }}
+          CLOUDFLARE_STREAM_API_TOKEN: ${{ secrets.CLOUDFLARE_STREAM_API_TOKEN }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python scripts/live_ci_validate.py
+
+      - name: Run PostgreSQL 16 + Redis 7 Multi-Worker Performance Benchmark (4 Workers)
+        env:
+          PGPASSWORD: live_pg_password_123
+        run: |
+          python performance/load_test.py --base-url http://127.0.0.1:8000 --stages 25,50,100 --duration 10 --ws-count 50
+          echo "=== PostgreSQL Active Connections ==="
+          psql -h 127.0.0.1 -U techroom -d techroom -c "SELECT count(*) AS active_connections FROM pg_stat_activity WHERE datname = 'techroom';"
+          echo "=== Redis Stats ==="
+          redis-cli -h 127.0.0.1 -p 6379 INFO stats | grep -E "total_commands_processed|instantaneous_ops_per_sec"
+
+      - name: Dump logs on failure
+        if: failure()
+        run: |
+          for f in /tmp/w1.log /tmp/w2.log /tmp/w4.log /tmp/celery.log; do
+            echo "===== $f ====="
+            tail -n 80 "$f" || true
+          done
+
+      - name: Cleanup background processes
+        if: always()
+        run: |
+          for pf in /tmp/w1.pid /tmp/w2.pid /tmp/w4.pid /tmp/celery.pid; do
+            if [ -f "$pf" ]; then
+              kill "$(cat "$pf")" 2>/dev/null || true
+            fi
+          done
