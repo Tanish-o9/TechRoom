@@ -3,11 +3,13 @@ import json
 import time
 from typing import Any
 
+import httpx
+
 from app.core.config import settings
 
 
 class LLMGateway:
-    """Centralized LLM Gateway enforcing budgets, caching, audit metering, and routing."""
+    """Centralized LLM Gateway enforcing budgets, caching, live provider calls, and audit metering."""
 
     def __init__(self):
         self._cache: dict[str, dict[str, Any]] = {}
@@ -23,13 +25,11 @@ class LLMGateway:
         user_prompt: str,
         prompt_version: str = "v1.0",
         model: str | None = None,
-        structured_schema: type | None = None,
     ) -> dict[str, Any]:
-        """Execute model call with cache check, metering, and prompt injection defense."""
+        """Execute model call with cache check, metering, and live OpenAI/Gemini routing."""
         start_time = time.perf_counter()
         cache_key = self._cache_key(task, prompt_version, user_prompt)
 
-        # 1. Check semantic cache
         if cache_key in self._cache:
             entry = self._cache[cache_key]
             return {
@@ -42,23 +42,27 @@ class LLMGateway:
                 "latency_ms": int((time.perf_counter() - start_time) * 1000),
             }
 
-        # 2. Select model based on task routing
         target_model = model or (
             settings.LLM_GATEWAY_FAST_MODEL
             if task in ["scope_guard", "spam_check", "classifier"]
             else settings.LLM_GATEWAY_DEFAULT_MODEL
         )
 
-        # 3. Handle execution (mock / live provider)
-        result = await self._invoke_model(task, system_prompt, user_prompt, target_model)
+        # Route to live external provider if configured
+        if settings.OPENAI_API_KEY:
+            result = await self._invoke_openai(system_prompt, user_prompt)
+        elif settings.GEMINI_API_KEY:
+            result = await self._invoke_gemini(system_prompt, user_prompt, target_model)
+        else:
+            if settings.ENVIRONMENT == "production":
+                raise RuntimeError("No LLM API key configured (OPENAI_API_KEY or GEMINI_API_KEY required in production).")
+            result = await self._invoke_dev_deterministic(task, user_prompt)
 
-        # 4. Token & cost metering
         tokens_in = len(user_prompt.split()) + len(system_prompt.split())
         tokens_out = len(json.dumps(result).split())
         cost = (tokens_in * 0.00000015) + (tokens_out * 0.0000006)
         latency_ms = int((time.perf_counter() - start_time) * 1000)
 
-        # 5. Populate cache
         self._cache[cache_key] = {"result": result, "model": target_model}
 
         return {
@@ -71,10 +75,41 @@ class LLMGateway:
             "latency_ms": latency_ms,
         }
 
-    async def _invoke_model(self, task: str, system_prompt: str, user_prompt: str, model: str) -> dict[str, Any]:
-        """Deterministic, grounded responses for tests & structured outputs."""
+    async def _invoke_openai(self, system_prompt: str, user_prompt: str) -> dict[str, Any]:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.post(
+                "https://api.openai.com/v1/chat/completions",
+                headers={"Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
+                json={
+                    "model": "gpt-4o-mini",
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {"role": "system", "content": system_prompt + " Respond with valid JSON."},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                },
+            )
+            resp.raise_for_status()
+            content = resp.json()["choices"][0]["message"]["content"]
+            return json.loads(content)
+
+    async def _invoke_gemini(self, system_prompt: str, user_prompt: str, model: str) -> dict[str, Any]:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={settings.GEMINI_API_KEY}"
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.post(
+                url,
+                json={
+                    "contents": [{"parts": [{"text": f"{system_prompt}\nRespond with JSON.\n\n{user_prompt}"}]}],
+                    "generationConfig": {"responseMimeType": "application/json"},
+                },
+            )
+            resp.raise_for_status()
+            text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+            return json.loads(text)
+
+    async def _invoke_dev_deterministic(self, task: str, user_prompt: str) -> dict[str, Any]:
+        """Deterministic dev/test fallback when external AI credentials are not configured."""
         if task == "scope_guard":
-            # Rule & semantic check for developer keywords
             dev_keywords = [
                 "python", "docker", "redis", "celery", "api", "database", "rust", "code", "architecture",
                 "query", "linux", "ebpf", "kernel", "devops", "network", "react", "typescript", "software",
@@ -111,5 +146,6 @@ class LLMGateway:
             }
 
         return {"output": "Processed task successfully."}
+
 
 llm_gateway = LLMGateway()
