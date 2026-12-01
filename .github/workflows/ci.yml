@@ -23,12 +23,12 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
-          pip install pytest pytest-asyncio httpx ruff mypy
+          pip install pytest pytest-asyncio httpx websockets ruff
 
       - name: Run Ruff Lint
-        run: ruff check backend
+        run: ruff check backend sandbox_runner scripts/staging_validate.py performance/load_test.py
 
-      - name: Run Unit Tests
+      - name: Run Backend Unit, E2E, Security & Recovery Tests
         env:
           DATABASE_URL: sqlite+aiosqlite:///./test.db
           REDIS_URL: redis://localhost:6379/0
@@ -54,8 +54,8 @@ jobs:
           cd frontend
           npm ci
 
-      - name: Run Frontend Build
+      - name: Run TypeScript Typecheck & Production Build
         run: |
           cd frontend
+          npx tsc --noEmit
           npm run build
-

@@ -1,0 +1,84 @@
+name: TechRoom Performance Smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      stages:
+        description: "Concurrency stages (comma-separated)"
+        default: "25,50,100"
+      duration:
+        description: "Seconds per stage"
+        default: "10"
+
+jobs:
+  performance-smoke:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: techroom
+          POSTGRES_USER: techroom
+          POSTGRES_PASSWORD: perf_pg_password_123
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd="pg_isready -U techroom -d techroom"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - "6379:6379"
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: |
+          pip install -r backend/requirements.txt
+          pip install httpx websockets
+
+      - name: Migrate & start multi-worker API
+        env:
+          ENVIRONMENT: production
+          ALLOW_DEV_IN_MEMORY_FALLBACK: "false"
+          SECRET_KEY: perf_smoke_secret_key_for_ci_benchmark_12345678
+          DATABASE_URL: postgresql+asyncpg://techroom:perf_pg_password_123@127.0.0.1:5432/techroom
+          REDIS_URL: redis://127.0.0.1:6379/0
+          SANDBOX_MODE: service
+          SANDBOX_INTERNAL_TOKEN: perf_sandbox_token_1234567890
+        run: |
+          (cd backend && alembic upgrade head)
+          uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000 --workers 4 > /tmp/perf_api.log 2>&1 &
+          echo $! > /tmp/perf_api.pid
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/api/v1/health/ready > /dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat /tmp/perf_api.log
+          exit 1
+
+      - name: Run load & WebSocket smoke benchmark
+        run: |
+          python performance/load_test.py --base-url http://127.0.0.1:8000 --stages "${{ github.event.inputs.stages || '25,50,100' }}" --duration "${{ github.event.inputs.duration || '10' }}" --ws-count 50
+
+      - name: Cleanup
+        if: always()
+        run: |
+          if [ -f /tmp/perf_api.pid ]; then
+            kill "$(cat /tmp/perf_api.pid)" 2>/dev/null || true
+          fi

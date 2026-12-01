@@ -42,19 +42,24 @@ def test_sandbox_disallowed_image_and_privilege_escalation():
 def test_websocket_ticket_replay_rejected():
     """Verify single-use WebSocket ticket cannot be replayed after first connection."""
     with TestClient(app) as client:
-        reg = client.post(
-            "/api/v1/auth/register",
-            json={
-                "username": "replay_user_sec",
-                "email": "replay_user_sec@example.com",
-                "password": "StrongPassword123!",
-            },
-        )
-        assert reg.status_code in (200, 201, 400, 409)
         login = client.post(
             "/api/v1/auth/login",
             json={"email": "replay_user_sec@example.com", "password": "StrongPassword123!"},
         )
+        if login.status_code != 200:
+            reg = client.post(
+                "/api/v1/auth/register",
+                json={
+                    "username": "replay_user_sec",
+                    "email": "replay_user_sec@example.com",
+                    "password": "StrongPassword123!",
+                },
+            )
+            assert reg.status_code in (200, 201, 400, 409)
+            login = client.post(
+                "/api/v1/auth/login",
+                json={"email": "replay_user_sec@example.com", "password": "StrongPassword123!"},
+            )
         assert login.status_code == 200
         headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
 

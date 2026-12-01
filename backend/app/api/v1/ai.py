@@ -65,6 +65,20 @@ async def process_video_ai_assets(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video not found")
     await verify_channel_access(db, video.channel_id, current_user)
 
+    # Duplicate job prevention: if AI summary already exists for this video, return idempotently
+    existing_summary = (
+        await db.execute(select(VideoSummary).where(VideoSummary.video_id == video.id))
+    ).scalar_one_or_none()
+    if existing_summary is not None:
+        existing_scope = (
+            await db.execute(select(ScopeCheck).where(ScopeCheck.video_id == video.id))
+        ).scalar_one_or_none()
+        return {
+            "status": "already_processed",
+            "deduplicated": True,
+            "scope_decision": existing_scope.decision if existing_scope else "approved",
+        }
+
     # 1. Scope Guard evaluation
     scope_eval = await evaluate_scope(video.title, video.description or "")
     scope_record = ScopeCheck(
