@@ -9,7 +9,7 @@ from app.api.v1.channels import verify_channel_access
 from app.core.database import get_db
 from app.models.ai import ScopeCheck, TranscriptChunk, VideoChapter, VideoSummary
 from app.models.outbox import OutboxEvent, ProviderEvent
-from app.models.social import ChannelSubscription, Comment, SavedVideo, VideoReaction, WatchHistory
+from app.models.social import Comment, SavedVideo, VideoReaction, WatchHistory
 from app.models.user import AuditLog, User
 from app.models.video import (
     Channel,
@@ -529,10 +529,10 @@ async def get_upload_url(
 @router.post("/direct", response_model=VideoResponse, status_code=status.HTTP_201_CREATED)
 async def create_direct_video(
     payload: DirectVideoCreateRequest,
-    current_user: User | None = Depends(get_optional_current_user),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Direct video upload endpoint for developer creators with Scope Guard enforcement."""
+    """Direct video upload endpoint for authenticated channel owners with Scope Guard enforcement."""
     from app.models.ai import VideoChapter, VideoSummary
     from app.services.scope_guard import evaluate_scope
     scope_eval = await evaluate_scope(payload.title, payload.description or "")
@@ -542,32 +542,15 @@ async def create_direct_video(
             detail=f"Rejected by Scope Guard: {scope_eval['reason']}"
         )
 
-    channel = None
-    if current_user:
-        channel = (await db.execute(select(Channel).where(Channel.owner_id == current_user.id))).scalar_one_or_none()
+    if payload.channel_id:
+        channel = await verify_channel_access(db, payload.channel_id, current_user)
+    else:
+        channel = (await db.execute(select(Channel).where(Channel.owner_id == current_user.id))).scalars().first()
     if not channel:
-        channel = (await db.execute(select(Channel))).scalars().first()
-    if not channel:
-        user = (await db.execute(select(User))).scalars().first()
-        if not user:
-            from app.core.security import get_password_hash
-            user = User(
-                email="creator_default@techroom.io",
-                username="techroom_creator",
-                hashed_password=get_password_hash("DevPassword123!"),
-                role="creator",
-            )
-            db.add(user)
-            await db.flush()
-        channel = Channel(
-            owner_id=user.id,
-            handle="techroom_official",
-            title="TechRoom Engineering",
-            description="Verified developer engineering tutorials.",
-            avatar_url="https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80",
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Create a channel before publishing videos.",
         )
-        db.add(channel)
-        await db.flush()
 
     provider = get_video_provider()
     import uuid
@@ -908,29 +891,6 @@ async def record_watch_history(
     db.add(WatchHistory(video_id=video_id, user_id=current_user.id))
     await db.commit()
     return {"status": "recorded"}
-
-@router.post("/channels/{channel_id}/subscribe", status_code=status.HTTP_200_OK)
-async def toggle_channel_subscription(
-    channel_id: str,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    """Toggle subscribing to a developer creator channel."""
-    existing = (
-        await db.execute(
-            select(ChannelSubscription).where(
-                ChannelSubscription.channel_id == channel_id,
-                ChannelSubscription.subscriber_id == current_user.id,
-            )
-        )
-    ).scalar_one_or_none()
-    if existing:
-        await db.delete(existing)
-        await db.commit()
-        return {"subscribed": False}
-    db.add(ChannelSubscription(channel_id=channel_id, subscriber_id=current_user.id))
-    await db.commit()
-    return {"subscribed": True}
 
 @router.get("/{video_id}", response_model=VideoResponse)
 async def get_video(

@@ -29,7 +29,7 @@ class UserProfile(BaseModel):
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True)
     display_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     bio: Mapped[str | None] = mapped_column(Text, nullable=True)
-    avatar_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    avatar_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     expertise: Mapped[list] = mapped_column(JSON, default=list)
     website_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     social_links: Mapped[dict] = mapped_column(JSON, default=dict)
