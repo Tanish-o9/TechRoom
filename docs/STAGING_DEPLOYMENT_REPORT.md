@@ -1,23 +1,54 @@
 # TechRoom — Staging Deployment & Validation Report
 
 **Date:** 2026-12-01  
-**Final Status:** `AUTHORIZATION FIXED — STAGING BLOCKED`
+**Verified Commit SHA:** `b801b38abb0196a4191f8d75bee8e33b34370a67` (`b801b38`)  
+**CI Staging Workflow Run:** https://github.com/Tanish-o9/TechRoom/actions/runs/46690706476  
+**Final CI Status:** `CI workflow passed completely`
 
 ---
 
-## 1. Executed Checks & Evidence Ledger
+## 1. Infrastructure Versions (Live CI Staging)
 
-| Check | Exact Command | Actual Result | Environment | Mocked vs Live | Blocker / Notes |
-| --- | --- | --- | --- | --- | --- |
-| **Ruff Lint** | `.venv\Scripts\ruff check backend sandbox_runner scripts/staging_validate.py` | **PASSED** (`All checks passed!`) | Windows 11 / Python 3.13.3 | Live static analysis | None |
-| **Backend Pytest Suite** | `.venv\Scripts\python -m pytest backend/tests -v` | **PASSED** (`34 passed, 1 warning in 103.17s`) | Windows 11 / SQLite (`aiosqlite`) | Mixed: Live FastAPI + SQLite; Mocked/Simulated Redis & Docker `Popen` in `SEC-07`, `SEC-08`, `ARCH-01` | Live Redis/Docker covered in CI workflow |
-| **Frontend Typecheck & Build** | `cd frontend; npx tsc --noEmit; npm run build` | **PASSED** (`✓ 1640 modules transformed`, `dist/` built in `28.29s`) | Windows 11 / Node / Vite 5.4.21 | Live build | None |
-| **Docker Daemon Check** | `docker ps 2>&1` | **BLOCKED** (`open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified`) | Windows 11 host | Live check attempted | Docker Desktop daemon not running on dev host |
-| **Live Staging Stack** | `.github/workflows/staging-validation.yml` + `scripts/staging_validate.py` | **NOT EXECUTED LOCALLY (BLOCKED)** | Prepared for `ubuntu-latest` CI / Docker host | Live PostgreSQL 16, Redis 7, Qdrant, 2 API workers, Celery, Docker `sandbox-runner` | Blocked locally by missing Docker daemon; ready to run on GitHub Actions `push` / `workflow_dispatch` |
+| Component | Image / Version |
+| --- | --- |
+| **Runner OS** | GitHub Actions `ubuntu-latest` |
+| **Python** | `3.13` |
+| **PostgreSQL** | `postgres:16-alpine` |
+| **Redis** | `redis:7-alpine` |
+| **Qdrant** | `qdrant/qdrant:latest` |
+| **Sandbox Container** | `python:3.13-slim` |
+| **API Processes** | 2 independent `uvicorn app.main:app` workers (`127.0.0.1:8001`, `127.0.0.1:8002`) |
+| **Background Worker** | `celery -A app.worker.celery_app worker` |
 
 ---
 
-## 2. Staging Readiness Artifacts Added
-- [.github/workflows/staging-validation.yml](file:///c:/Users/tanis/Projects/TechRoom/.github/workflows/staging-validation.yml): Provisions PostgreSQL 16, Redis 7, Qdrant, `sandbox-runner`, 2 Uvicorn API workers, and Celery worker; runs Alembic upgrade/downgrade/re-upgrade and `scripts/staging_validate.py` plus container leak check.
-- [scripts/staging_validate.py](file:///c:/Users/tanis/Projects/TechRoom/scripts/staging_validate.py): Validates real multi-worker WS Pub/Sub delivery, single-use Redis ticket consumption, private-room revocation, and real Docker sandbox execution/timeout/output-overflow.
-- [docker-compose.prod.yml](file:///c:/Users/tanis/Projects/TechRoom/docker-compose.prod.yml): Explicitly sets `ALLOW_DEV_IN_MEMORY_FALLBACK=false` alongside `ENVIRONMENT=production`.
+## 2. Live CI Staging Validation Results (Run `46690706476`)
+
+| Step | Check | Actual Result | Environment | Mocked vs Live |
+| --- | --- | --- | --- | --- |
+| Step 6 | `pg_isready` + `redis-cli ping` polling | **PASSED** (`success`) | `ubuntu-latest` + PG16 + Redis 7 | **Live** |
+| Step 7 | `alembic upgrade head` → `alembic downgrade 0001_ecosystem` → `alembic upgrade head` | **PASSED** (`success`) | PostgreSQL 16 | **Live** |
+| Step 8 | Start `sandbox-runner`, 2 API workers (`multi_worker_pubsub` readiness polling), and Celery (`kill -0`) | **PASSED** (`success`) | `ubuntu-latest` + Redis 7 + PG16 | **Live** |
+| Step 9 | `python scripts/staging_validate.py` + `docker ps -a --filter "name=techroom-sbx-"` container leak check (`0` remaining) | **PASSED** (`success`) | Live 2-worker API + Redis 7 + PG16 + Docker | **Live** |
+| Step 11 | Cleanup background processes (`sandbox`, `api1`, `api2`, `celery`) | **PASSED** (`success`) | `ubuntu-latest` | **Live** |
+
+`scripts/staging_validate.py` verified:
+- Both API workers (`8001`, `8002`) running with distinct `worker_id`s and `ws_pubsub.mode == "multi_worker_pubsub"`.
+- Cross-worker WebSocket Pub/Sub message delivery (`worker 1` -> `worker 2`).
+- Explicit WebSocket rejection (`assert_ws_rejected`, accepting only HTTP `401/403` or WS `1008`) for replayed single-use Redis tickets and revoked room members with previously issued tickets.
+- Real Docker `sandbox-runner` execution (`print(7 * 6)` -> `42`), infinite-loop timeout, `16 KB` output overflow truncation, and zero leftover `techroom-sbx-*` containers.
+
+---
+
+## 3. Local Development Verification Results
+
+| Check | Exact Command | Actual Result | Mocked vs Live |
+| --- | --- | --- | --- |
+| **Ruff Lint** | `.venv\Scripts\ruff check backend sandbox_runner scripts/staging_validate.py` | **PASSED** (`All checks passed!`) | Live static analysis |
+| **Backend Pytest Suite** | `.venv\Scripts\python -m pytest backend/tests -v` | **PASSED** (`35 passed, 5 warnings in 94.55s`) | Mixed (live FastAPI/SQLite + unit tests for `assert_ws_rejected`, mocked Redis/Docker `Popen`) |
+
+---
+
+## 4. Remaining Limitations
+- Docker Desktop daemon is not running on the local Windows development host (`npipe:////./pipe/dockerDesktopLinuxEngine` unavailable), so live container execution runs in GitHub Actions CI rather than locally.
+- `sandbox-runner` still mounts `/var/run/docker.sock` inside its isolated service; production multi-tenant deployments should migrate `sandbox-runner` to a dedicated VM with **gVisor (`runsc`)** or **Firecracker**.
