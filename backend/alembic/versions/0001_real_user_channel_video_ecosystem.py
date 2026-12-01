@@ -25,7 +25,7 @@ def upgrade() -> None:
         sa.Column("user_id", sa.String(length=36), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, unique=True),
         sa.Column("display_name", sa.String(length=120), nullable=True),
         sa.Column("bio", sa.Text(), nullable=True),
-        sa.Column("avatar_url", sa.String(length=500), nullable=True),
+        sa.Column("avatar_url", sa.Text(), nullable=True),
         sa.Column("expertise", sa.JSON(), nullable=False),
         sa.Column("website_url", sa.String(length=500), nullable=True),
         sa.Column("social_links", sa.JSON(), nullable=False),
