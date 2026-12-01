@@ -1,4 +1,8 @@
+import asyncio
+import json
+import logging
 import time
+import uuid
 from collections import defaultdict
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
@@ -7,6 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_optional_current_user
+from app.core.config import settings
 from app.core.database import AsyncSessionLocal, get_db
 from app.core.rate_limit import _get_redis, rate_limit
 from app.core.security import create_ws_ticket, decode_token
@@ -14,6 +19,7 @@ from app.models.engineering import (
     Challenge,
     ChallengeSubmission,
     EngineeringRoom,
+    EngineeringRoomMember,
     Mission,
     MissionProgress,
     PersonalMemory,
@@ -24,6 +30,7 @@ from app.models.engineering import (
 from app.models.user import User
 from app.services.sandbox_runner import execute_python_isolated, validate_python_sandbox
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/engineering", tags=["Engineering"])
 
 
@@ -388,9 +395,221 @@ async def update_room_code(
     return {"status": "updated", "code_length": len(payload.code)}
 
 
+class RoomCreateRequest(BaseModel):
+    title: str = Field(..., min_length=2, max_length=200)
+    topic: str = Field(default="Architecture", max_length=120)
+    visibility: str = Field(default="public", pattern="^(public|private)$")
+
+
+class RoomMemberUpdateRequest(BaseModel):
+    user_id: str = Field(..., min_length=1, max_length=64)
+    role: str = Field(default="member", pattern="^(owner|moderator|member|revoked)$")
+
+
+async def _check_room_access(db: AsyncSession, room_id: str, user: User) -> tuple[EngineeringRoom | None, bool]:
+    """Verify room existence and user authorization (visibility + EngineeringRoomMember)."""
+    room = (await db.execute(select(EngineeringRoom).where(EngineeringRoom.id == room_id))).scalar_one_or_none()
+    if not room:
+        return None, False
+
+    membership = (
+        await db.execute(
+            select(EngineeringRoomMember).where(
+                EngineeringRoomMember.room_id == room_id,
+                EngineeringRoomMember.user_id == user.id,
+            )
+        )
+    ).scalar_one_or_none()
+
+    if membership is not None:
+        return room, membership.role in {"owner", "moderator", "member"}
+
+    if room.host_id == user.id:
+        return room, True
+
+    return room, getattr(room, "visibility", "public") == "public"
+
+
+@router.post("/rooms", status_code=status.HTTP_201_CREATED)
+async def create_room(
+    payload: RoomCreateRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Create a public or private engineering room and register creator as owner."""
+    room = EngineeringRoom(
+        title=payload.title,
+        topic=payload.topic,
+        host_id=current_user.id,
+        visibility=payload.visibility,
+    )
+    db.add(room)
+    await db.flush()
+    db.add(EngineeringRoomMember(room_id=room.id, user_id=current_user.id, role="owner"))
+    await db.commit()
+    await db.refresh(room)
+    return {
+        "id": room.id,
+        "title": room.title,
+        "topic": room.topic,
+        "visibility": room.visibility,
+        "host_id": room.host_id,
+    }
+
+
+@router.post("/rooms/{room_id}/members")
+async def upsert_room_member(
+    room_id: str,
+    payload: RoomMemberUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Grant or revoke a user's membership in an engineering room (owner/moderator/host only)."""
+    room = (await db.execute(select(EngineeringRoom).where(EngineeringRoom.id == room_id))).scalar_one_or_none()
+    if not room:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Room not found")
+
+    actor_membership = (
+        await db.execute(
+            select(EngineeringRoomMember).where(
+                EngineeringRoomMember.room_id == room_id,
+                EngineeringRoomMember.user_id == current_user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    is_privileged = (
+        room.host_id == current_user.id
+        or (actor_membership is not None and actor_membership.role in {"owner", "moderator"})
+    )
+    if not is_privileged:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only room owners or moderators can manage members")
+
+    existing = (
+        await db.execute(
+            select(EngineeringRoomMember).where(
+                EngineeringRoomMember.room_id == room_id,
+                EngineeringRoomMember.user_id == payload.user_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing:
+        existing.role = payload.role
+    else:
+        db.add(EngineeringRoomMember(room_id=room_id, user_id=payload.user_id, role=payload.role))
+    await db.commit()
+    return {"room_id": room_id, "user_id": payload.user_id, "role": payload.role}
+
+
 class _RoomConnectionManager:
-    def __init__(self):
+    """Multi-worker WebSocket connection manager backed by Redis Pub/Sub fanout."""
+
+    CHANNEL_PREFIX = "techroom:ws:room:"
+    CHANNEL_PATTERN = "techroom:ws:room:*"
+
+    def __init__(self, redis_getter=None):
+        self.worker_id: str = uuid.uuid4().hex
         self.active_connections: dict[str, list[WebSocket]] = defaultdict(list)
+        self._seen_events: dict[str, float] = {}
+        self._listener_task: asyncio.Task | None = None
+        self._pubsub = None
+        self._stopping: bool = False
+        self._redis_getter = redis_getter or _get_redis
+
+    async def start(self) -> None:
+        """Start the background Redis Pub/Sub listener task if not already running."""
+        self._stopping = False
+        if self._listener_task is None or self._listener_task.done():
+            self._listener_task = asyncio.create_task(self._listener_loop())
+
+    async def stop(self) -> None:
+        """Gracefully shut down the Redis Pub/Sub listener and close subscription."""
+        self._stopping = True
+        if self._listener_task is not None and not self._listener_task.done():
+            self._listener_task.cancel()
+            try:
+                await self._listener_task
+            except asyncio.CancelledError:
+                pass
+        self._listener_task = None
+        if self._pubsub is not None:
+            try:
+                await self._pubsub.aclose()
+            except Exception:
+                pass
+            self._pubsub = None
+
+    async def _listener_loop(self) -> None:
+        """Subscribe to room Pub/Sub channels with automatic reconnect on transient failure."""
+        backoff = 0.5
+        while not self._stopping:
+            try:
+                redis_conn = await self._redis_getter()
+                if redis_conn is None:
+                    await asyncio.sleep(2.0)
+                    continue
+                self._pubsub = redis_conn.pubsub()
+                await self._pubsub.psubscribe(self.CHANNEL_PATTERN)
+                backoff = 0.5
+                async for raw_msg in self._pubsub.listen():
+                    if self._stopping:
+                        break
+                    await self._handle_pubsub_message(raw_msg)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Redis WS Pub/Sub listener error (reconnecting): %s", exc)
+                if self._pubsub is not None:
+                    try:
+                        await self._pubsub.aclose()
+                    except Exception:
+                        pass
+                    self._pubsub = None
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 10.0)
+
+    async def _handle_pubsub_message(self, raw_msg: dict) -> None:
+        """Process a single Redis Pub/Sub message, deduplicating origin_worker and event_id."""
+        if not isinstance(raw_msg, dict):
+            return
+        msg_type = raw_msg.get("type")
+        if msg_type not in {"pmessage", "message"}:
+            return
+        channel = raw_msg.get("channel")
+        if isinstance(channel, bytes):
+            channel = channel.decode("utf-8", errors="ignore")
+        if not isinstance(channel, str) or not channel.startswith(self.CHANNEL_PREFIX):
+            return
+        room_id = channel[len(self.CHANNEL_PREFIX):]
+
+        raw_data = raw_msg.get("data")
+        if isinstance(raw_data, bytes):
+            raw_data = raw_data.decode("utf-8", errors="ignore")
+        if not isinstance(raw_data, str):
+            return
+
+        try:
+            envelope = json.loads(raw_data)
+        except Exception:
+            return
+        if not isinstance(envelope, dict):
+            return
+
+        if envelope.get("origin_worker") == self.worker_id:
+            return
+
+        event_id = envelope.get("event_id")
+        now = time.monotonic()
+        expired = [k for k, exp in self._seen_events.items() if exp < now]
+        for k in expired:
+            del self._seen_events[k]
+        if event_id:
+            if event_id in self._seen_events:
+                return
+            self._seen_events[event_id] = now + 60.0
+
+        payload = envelope.get("payload")
+        if isinstance(payload, dict):
+            await self._broadcast_local(room_id, payload)
 
     async def connect(self, room_id: str, websocket: WebSocket):
         await websocket.accept()
@@ -402,13 +621,27 @@ class _RoomConnectionManager:
             self.active_connections[room_id].remove(websocket)
         await self.broadcast(room_id, {"type": "presence", "participants": len(self.active_connections[room_id])})
 
-    async def broadcast(self, room_id: str, message: dict):
+    async def _broadcast_local(self, room_id: str, message: dict) -> None:
         for conn in list(self.active_connections[room_id]):
             try:
                 await conn.send_json(message)
             except Exception:
                 if conn in self.active_connections[room_id]:
                     self.active_connections[room_id].remove(conn)
+
+    async def broadcast(self, room_id: str, message: dict):
+        await self._broadcast_local(room_id, message)
+        redis_conn = await self._redis_getter()
+        if redis_conn is not None:
+            envelope = {
+                "event_id": uuid.uuid4().hex,
+                "origin_worker": self.worker_id,
+                "payload": message,
+            }
+            try:
+                await redis_conn.publish(f"{self.CHANNEL_PREFIX}{room_id}", json.dumps(envelope))
+            except Exception as exc:
+                logger.warning("Failed to publish WS room event to Redis: %s", exc)
 
 
 room_ws_manager = _RoomConnectionManager()
@@ -420,10 +653,14 @@ async def issue_room_ws_ticket(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Issue a short-lived (60s) WebSocket ticket scoped to an engineering room."""
-    room = (await db.execute(select(EngineeringRoom).where(EngineeringRoom.id == room_id))).scalar_one_or_none()
+    """Issue a short-lived (60s) WebSocket ticket scoped to an authorized engineering room."""
+    if not current_user.is_active:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User account is inactive")
+    room, allowed = await _check_room_access(db, room_id, current_user)
     if not room:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Room not found")
+    if not allowed:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to join this room")
     ticket = create_ws_ticket(user_id=current_user.id, username=current_user.username, room_id=room_id)
     return {"ticket": ticket, "expires_in": 60}
 
@@ -432,19 +669,32 @@ _consumed_ws_tickets: dict[str, float] = {}
 
 
 async def _consume_ws_ticket(jti: str | None) -> bool:
-    """Ensure every WebSocket ticket is strictly single-use (Redis SET NX EX or local fallback)."""
+    """
+    Ensure every WebSocket ticket is strictly single-use via atomic Redis SET NX EX.
+    Fails closed in production or when ALLOW_DEV_IN_MEMORY_FALLBACK is disabled.
+    """
     if not jti:
         return False
+
+    allow_fallback = settings.ALLOW_DEV_IN_MEMORY_FALLBACK and settings.ENVIRONMENT != "production"
     redis_conn = await _get_redis()
     if redis_conn is not None:
         try:
-            was_set = await redis_conn.set(f"ws_ticket:{jti}", "1", ex=90, nx=True)
+            was_set = await asyncio.wait_for(
+                redis_conn.set(f"ws_ticket:{jti}", "1", ex=90, nx=True),
+                timeout=2.0,
+            )
             return bool(was_set)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Redis WS ticket consumption error: %s", exc)
+            if not allow_fallback:
+                return False
+    elif not allow_fallback:
+        logger.error("Redis unavailable for WS ticket consumption in fail-closed mode")
+        return False
 
     now = time.monotonic()
-    # Prune expired local tickets
+    # Prune expired local tickets (dev/test fallback only)
     expired = [k for k, exp in _consumed_ws_tickets.items() if exp < now]
     for k in expired:
         del _consumed_ws_tickets[k]
@@ -463,7 +713,8 @@ async def room_websocket(websocket: WebSocket, room_id: str):
         return
 
     payload = decode_token(ticket)
-    if not payload or payload.get("type") != "ws_ticket" or payload.get("room_id") != room_id:
+    user_id = payload.get("sub") if payload else None
+    if not payload or payload.get("type") != "ws_ticket" or payload.get("room_id") != room_id or not user_id:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
@@ -472,15 +723,23 @@ async def room_websocket(websocket: WebSocket, room_id: str):
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
-    # Verify user is not revoked/deactivated in DB
-    user_id = payload.get("sub")
-    async with AsyncSessionLocal() as db:
-        user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
-        if user is not None and not user.is_active:
-            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-            return
+    # Fail-closed DB verification: user must exist, be active, and be authorized for this room
+    try:
+        async with AsyncSessionLocal() as db:
+            user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+            if user is None or not user.is_active:
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                return
+            room, allowed = await _check_room_access(db, room_id, user)
+            if not room or not allowed:
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                return
+            verified_user = user.username
+    except Exception as exc:
+        logger.error("WebSocket DB authorization check failed (fail-closed): %s", exc)
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
 
-    verified_user = payload.get("username") or user_id
     await room_ws_manager.connect(room_id, websocket)
     msg_timestamps: list[float] = []
     try:

@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+    ALLOW_DEV_IN_MEMORY_FALLBACK: bool = True
 
     # Video Provider (mock | cloudflare)
     VIDEO_PROVIDER: str = "mock"

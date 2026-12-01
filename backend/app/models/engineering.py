@@ -69,9 +69,20 @@ class EngineeringRoom(BaseModel):
     host_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     title: Mapped[str] = mapped_column(String(200))
     topic: Mapped[str] = mapped_column(String(100))
+    visibility: Mapped[str] = mapped_column(String(20), default="public")  # public, private
     is_live: Mapped[bool] = mapped_column(Boolean, default=True)
     shared_code: Mapped[str] = mapped_column(Text, default="# Shared Engineering Workspace\n")
     shared_notes: Mapped[str] = mapped_column(Text, default="# Collaborative Notes\n")
+
+
+class EngineeringRoomMember(BaseModel):
+    """Explicit membership and role control for engineering rooms."""
+    __tablename__ = "engineering_room_members"
+    __table_args__ = (UniqueConstraint("room_id", "user_id", name="uq_room_member"),)
+
+    room_id: Mapped[str] = mapped_column(ForeignKey("engineering_rooms.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    role: Mapped[str] = mapped_column(String(30), default="member")  # owner, moderator, member, revoked
 
 class RoomMessage(BaseModel):
     """Messages inside live engineering rooms."""

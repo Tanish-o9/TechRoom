@@ -11,7 +11,6 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from app.core.database import Base
-from app.core.security import create_ws_ticket
 from app.main import app
 
 
@@ -43,15 +42,41 @@ def test_sandbox_disallowed_image_and_privilege_escalation():
 def test_websocket_ticket_replay_rejected():
     """Verify single-use WebSocket ticket cannot be replayed after first connection."""
     with TestClient(app) as client:
-        ticket = create_ws_ticket("u_replay", "replay_user", "room_replay_1", expires_seconds=60)
+        reg = client.post(
+            "/api/v1/auth/register",
+            json={
+                "username": "replay_user_sec",
+                "email": "replay_user_sec@example.com",
+                "password": "StrongPassword123!",
+            },
+        )
+        assert reg.status_code in (200, 201, 400)
+        login = client.post(
+            "/api/v1/auth/login",
+            json={"email": "replay_user_sec@example.com", "password": "StrongPassword123!"},
+        )
+        assert login.status_code == 200
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+        room_res = client.post(
+            "/api/v1/engineering/rooms",
+            json={"title": "Replay Test Room", "topic": "Security", "visibility": "public"},
+            headers=headers,
+        )
+        assert room_res.status_code == 201
+        room_id = room_res.json()["id"]
+
+        ticket_res = client.post(f"/api/v1/engineering/rooms/{room_id}/ws-ticket", headers=headers)
+        assert ticket_res.status_code == 200
+        ticket = ticket_res.json()["ticket"]
 
         # First connection succeeds
-        with client.websocket_connect(f"/api/v1/engineering/rooms/room_replay_1/ws?ticket={ticket}") as ws:
+        with client.websocket_connect(f"/api/v1/engineering/rooms/{room_id}/ws?ticket={ticket}") as ws:
             assert ws.receive_json()["type"] == "presence"
 
         # Replay of the same ticket MUST be rejected
         with pytest.raises(WebSocketDisconnect):
-            with client.websocket_connect(f"/api/v1/engineering/rooms/room_replay_1/ws?ticket={ticket}"):
+            with client.websocket_connect(f"/api/v1/engineering/rooms/{room_id}/ws?ticket={ticket}"):
                 pass
 
 

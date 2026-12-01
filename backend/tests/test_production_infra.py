@@ -138,43 +138,66 @@ def test_alembic_fresh_upgrade_and_downgrade():
 
 def test_websocket_room_auth_and_realtime_chat():
     with TestClient(app) as client:
+        # Register two real users and create a public engineering room
+        for uname, email in [("alice_ws", "alice_ws@example.com"), ("bob_ws", "bob_ws@example.com")]:
+            client.post(
+                "/api/v1/auth/register",
+                json={"username": uname, "email": email, "password": "StrongPassword123!"},
+            )
+        tok1 = client.post(
+            "/api/v1/auth/login",
+            json={"email": "alice_ws@example.com", "password": "StrongPassword123!"},
+        ).json()["access_token"]
+        tok2 = client.post(
+            "/api/v1/auth/login",
+            json={"email": "bob_ws@example.com", "password": "StrongPassword123!"},
+        ).json()["access_token"]
+        h1 = {"Authorization": f"Bearer {tok1}"}
+        h2 = {"Authorization": f"Bearer {tok2}"}
+
+        room_id = client.post(
+            "/api/v1/engineering/rooms",
+            json={"title": "WS Infra Room", "topic": "Distributed Systems", "visibility": "public"},
+            headers=h1,
+        ).json()["id"]
+
         # 1. Missing ticket rejected (1008)
         with pytest.raises(WebSocketDisconnect):
-            with client.websocket_connect("/api/v1/engineering/rooms/room_test_1/ws"):
+            with client.websocket_connect(f"/api/v1/engineering/rooms/{room_id}/ws"):
                 pass
 
         # 2. Invalid ticket rejected
         with pytest.raises(WebSocketDisconnect):
-            with client.websocket_connect("/api/v1/engineering/rooms/room_test_1/ws?ticket=invalid.jwt.token"):
+            with client.websocket_connect(f"/api/v1/engineering/rooms/{room_id}/ws?ticket=invalid.jwt.token"):
                 pass
 
         # 3. Expired ticket rejected
-        expired_ticket = create_ws_ticket("u1", "alice", "room_test_1", expires_seconds=-10)
+        expired_ticket = create_ws_ticket("u1", "alice_ws", room_id, expires_seconds=-10)
         with pytest.raises(WebSocketDisconnect):
-            with client.websocket_connect(f"/api/v1/engineering/rooms/room_test_1/ws?ticket={expired_ticket}"):
+            with client.websocket_connect(f"/api/v1/engineering/rooms/{room_id}/ws?ticket={expired_ticket}"):
                 pass
 
         # 4. Wrong-room ticket rejected (unauthorized room access)
-        wrong_room_ticket = create_ws_ticket("u1", "alice", "other_room", expires_seconds=60)
+        wrong_room_ticket = create_ws_ticket("u1", "alice_ws", "other_room", expires_seconds=60)
         with pytest.raises(WebSocketDisconnect):
-            with client.websocket_connect(f"/api/v1/engineering/rooms/room_test_1/ws?ticket={wrong_room_ticket}"):
+            with client.websocket_connect(f"/api/v1/engineering/rooms/{room_id}/ws?ticket={wrong_room_ticket}"):
                 pass
 
-        # 5. Valid tickets allow multi-user room communication & enforce verified username
-        t1 = create_ws_ticket("u1", "alice", "room_test_1", expires_seconds=60)
-        t2 = create_ws_ticket("u2", "bob", "room_test_1", expires_seconds=60)
+        # 5. Valid tickets allow multi-user room communication & enforce verified DB username
+        t1 = client.post(f"/api/v1/engineering/rooms/{room_id}/ws-ticket", headers=h1).json()["ticket"]
+        t2 = client.post(f"/api/v1/engineering/rooms/{room_id}/ws-ticket", headers=h2).json()["ticket"]
 
-        with client.websocket_connect(f"/api/v1/engineering/rooms/room_test_1/ws?ticket={t1}") as ws1:
+        with client.websocket_connect(f"/api/v1/engineering/rooms/{room_id}/ws?ticket={t1}") as ws1:
             assert ws1.receive_json() == {"type": "presence", "participants": 1}
 
-            with client.websocket_connect(f"/api/v1/engineering/rooms/room_test_1/ws?ticket={t2}") as ws2:
+            with client.websocket_connect(f"/api/v1/engineering/rooms/{room_id}/ws?ticket={t2}") as ws2:
                 assert ws1.receive_json()["participants"] == 2
                 assert ws2.receive_json()["participants"] == 2
 
-                # Even if client tries to spoof user="admin", server enforces verified ticket user="alice"
+                # Even if client tries to spoof user="admin", server enforces verified DB user="alice_ws"
                 ws1.send_json({"type": "chat", "user": "spoofed_admin", "text": "Inspect Raft commitIndex!"})
                 msg1 = ws1.receive_json()
                 msg2 = ws2.receive_json()
-                assert msg1["user"] == "alice"
-                assert msg2["user"] == "alice"
+                assert msg1["user"] == "alice_ws"
+                assert msg2["user"] == "alice_ws"
                 assert msg2["text"] == "Inspect Raft commitIndex!"
