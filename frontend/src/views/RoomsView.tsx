@@ -37,6 +37,8 @@ export const RoomsView: React.FC = () => {
     { user: "kelsey_h", text: "Agreed. When receiving an InstallSnapshot RPC, we must discard conflicting log entries." },
   ]);
   const [msgInput, setMsgInput] = useState("");
+  const [liveParticipants, setLiveParticipants] = useState(1);
+  const wsRef = React.useRef<WebSocket | null>(null);
 
   useEffect(() => {
     fetch("/api/v1/engineering/rooms")
@@ -60,12 +62,52 @@ export const RoomsView: React.FC = () => {
       .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    if (!activeRoom?.id) return;
+    let closedByUser = false;
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${proto}//${window.location.host}/api/v1/engineering/rooms/${activeRoom.id}/ws`;
+
+    const connect = () => {
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === "presence") {
+            setLiveParticipants(msg.participants || 1);
+          } else if (msg.type === "chat") {
+            setChatLog((prev) => [...prev, { user: msg.user, text: msg.text }]);
+          }
+        } catch {
+          // ignore malformed frames
+        }
+      };
+      ws.onclose = () => {
+        if (!closedByUser) {
+          setTimeout(connect, 3000);
+        }
+      };
+    };
+
+    connect();
+    return () => {
+      closedByUser = true;
+      wsRef.current?.close();
+    };
+  }, [activeRoom?.id]);
+
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!msgInput.trim()) return;
     const text = msgInput;
     setMsgInput("");
-    setChatLog((prev) => [...prev, { user: "tanish_dev", text }]);
+
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "chat", user: "tanish_dev", text }));
+    } else {
+      setChatLog((prev) => [...prev, { user: "tanish_dev", text }]);
+    }
 
     try {
       await fetch(`/api/v1/engineering/rooms/${activeRoom.id}/messages`, {
@@ -101,7 +143,7 @@ export const RoomsView: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                   <span className="text-[10px] font-mono text-emerald-400 uppercase font-semibold">
-                    Live Session ({activeRoom.participants_count} Engineers Online)
+                    Live Session ({liveParticipants} Connected)
                   </span>
                 </div>
                 <h3 className="text-sm font-bold text-white mt-1">{activeRoom.title}</h3>
