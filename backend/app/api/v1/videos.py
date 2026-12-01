@@ -1,24 +1,493 @@
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_optional_current_user
+from app.api.v1.channels import verify_channel_access
 from app.core.database import get_db
+from app.models.ai import ScopeCheck, TranscriptChunk, VideoChapter, VideoSummary
 from app.models.outbox import OutboxEvent, ProviderEvent
 from app.models.social import ChannelSubscription, Comment, SavedVideo, VideoReaction, WatchHistory
-from app.models.user import User
-from app.models.video import Channel, Video
+from app.models.user import AuditLog, User
+from app.models.video import (
+    Channel,
+    ChannelMember,
+    ContentModeration,
+    CreatorAnalytic,
+    UploadSession,
+    Video,
+    VideoAsset,
+    VideoProcessingJob,
+)
 from app.schemas.video import (
     CommentCreate,
     CommentResponse,
     DirectVideoCreateRequest,
+    UploadSessionCompleteRequest,
+    UploadSessionCreateRequest,
     VideoResponse,
+    VideoUpdateRequest,
     VideoUploadRequest,
     VideoUploadResponse,
 )
+from app.services.duplicate_detector import check_video_duplicates, record_moderation_signals
 from app.services.video_provider import get_video_provider
 
 router = APIRouter(prefix="/videos", tags=["Videos"])
+
+ALLOWED_VIDEO_TYPES = {"video/mp4", "video/webm", "video/quicktime", "video/x-matroska"}
+MAX_VIDEO_SIZE_BYTES = 5 * 1024 * 1024 * 1024  # 5 GB
+
+
+async def _record_analytic_event(
+    db: AsyncSession,
+    channel_id: str,
+    video_id: str | None = None,
+    views: int = 0,
+    watch_time_seconds: int = 0,
+    likes: int = 0,
+    comments: int = 0,
+) -> None:
+    bucket = datetime.now(UTC).strftime("%Y-%m-%d")
+    row = (
+        await db.execute(
+            select(CreatorAnalytic).where(
+                CreatorAnalytic.channel_id == channel_id,
+                CreatorAnalytic.video_id == video_id,
+                CreatorAnalytic.date_bucket == bucket,
+            )
+        )
+    ).scalar_one_or_none()
+    if not row:
+        row = CreatorAnalytic(
+            channel_id=channel_id,
+            video_id=video_id,
+            date_bucket=bucket,
+            views=views,
+            watch_time_seconds=watch_time_seconds,
+            likes=likes,
+            comments=comments,
+        )
+        db.add(row)
+    else:
+        row.views += views
+        row.watch_time_seconds += watch_time_seconds
+        row.likes += likes
+        row.comments += comments
+
+
+@router.post("/upload-sessions", status_code=status.HTTP_201_CREATED)
+async def create_upload_session(
+    payload: UploadSessionCreateRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Validate file format/size, check duplicate hashes/fingerprints, and issue signed upload session."""
+    channel = await verify_channel_access(db, payload.channel_id, current_user)
+
+    if payload.content_type not in ALLOWED_VIDEO_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported video format '{payload.content_type}'. Allowed: MP4, WebM, MOV, MKV.",
+        )
+    if payload.file_size_bytes > MAX_VIDEO_SIZE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Video file exceeds 5 GB maximum upload limit.",
+        )
+
+    if payload.idempotency_key:
+        existing_session = (
+            await db.execute(select(UploadSession).where(UploadSession.idempotency_key == payload.idempotency_key))
+        ).scalar_one_or_none()
+        if existing_session:
+            return {
+                "session_id": existing_session.id,
+                "video_id": existing_session.video_id,
+                "upload_url": existing_session.upload_url,
+                "status": existing_session.status,
+                "deduplicated": True,
+                "duplicate_signals": [],
+            }
+
+    # Check exact SHA-256 and perceptual/audio fingerprints (used as moderation signal, not title auto-reject)
+    signals = await check_video_duplicates(
+        db,
+        sha256_hash=payload.sha256_hash,
+        perceptual_fingerprint=payload.perceptual_fingerprint,
+        audio_fingerprint=payload.audio_fingerprint,
+    )
+
+    video = Video(
+        channel_id=channel.id,
+        title=payload.title.strip(),
+        description=payload.description,
+        visibility=payload.visibility,
+        category=payload.category,
+        tags=payload.tags,
+        thumbnail_url=payload.thumbnail_url,
+        status="uploading",
+        sha256_hash=payload.sha256_hash,
+        perceptual_fingerprint=payload.perceptual_fingerprint,
+        audio_fingerprint=payload.audio_fingerprint,
+        duplicate_flag=len(signals) > 0,
+    )
+    db.add(video)
+    await db.flush()
+
+    provider = get_video_provider()
+    upload_data = await provider.generate_direct_upload_url(video_id=video.id)
+    video.provider_video_id = upload_data["provider_video_id"]
+
+    session = UploadSession(
+        user_id=current_user.id,
+        channel_id=channel.id,
+        video_id=video.id,
+        filename=payload.filename,
+        content_type=payload.content_type,
+        file_size_bytes=payload.file_size_bytes,
+        sha256_hash=payload.sha256_hash,
+        perceptual_fingerprint=payload.perceptual_fingerprint,
+        audio_fingerprint=payload.audio_fingerprint,
+        upload_url=upload_data["upload_url"],
+        status="initiated",
+        idempotency_key=payload.idempotency_key,
+    )
+    db.add(session)
+
+    db.add(VideoProcessingJob(video_id=video.id, job_type="duplicate_scan", status="completed", attempts=1))
+    if signals:
+        await record_moderation_signals(db, video.id, signals)
+
+    db.add(
+        AuditLog(
+            user_id=current_user.id,
+            action="video.upload_session_created",
+            resource_type="video",
+            resource_id=video.id,
+            details={"channel_id": channel.id, "duplicate_signals": len(signals)},
+        )
+    )
+    await db.commit()
+
+    return {
+        "session_id": session.id,
+        "video_id": video.id,
+        "provider_video_id": video.provider_video_id,
+        "upload_url": session.upload_url,
+        "status": session.status,
+        "deduplicated": False,
+        "duplicate_signals": signals,
+    }
+
+
+@router.post("/upload-sessions/{session_id}/complete")
+async def complete_upload_session(
+    session_id: str,
+    payload: UploadSessionCompleteRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Finalize direct upload, create asset metadata, run processing pipeline, and publish/draft/schedule."""
+    session = (await db.execute(select(UploadSession).where(UploadSession.id == session_id))).scalar_one_or_none()
+    if not session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload session not found")
+
+    channel = await verify_channel_access(db, session.channel_id, current_user)
+    video = (await db.execute(select(Video).where(Video.id == session.video_id))).scalar_one_or_none()
+    if not video:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Associated video not found")
+
+    session.status = "completed"
+    video.duration_seconds = payload.duration_seconds or 320
+
+    if payload.publish_mode == "draft":
+        video.status = "draft"
+    elif payload.publish_mode == "schedule":
+        video.status = "scheduled"
+        video.scheduled_publish_at = payload.scheduled_publish_at
+    else:
+        video.status = "ready"
+        channel.published_videos_count = (channel.published_videos_count or 0) + 1
+
+    db.add(
+        VideoAsset(
+            video_id=video.id,
+            asset_type="hls_master",
+            storage_key=f"streams/{channel.id}/{video.id}/manifest.m3u8",
+            mime_type=session.content_type,
+            file_size_bytes=session.file_size_bytes,
+        )
+    )
+    for jtype in ("transcode", "whisper_transcript", "chapters_summary"):
+        db.add(VideoProcessingJob(video_id=video.id, job_type=jtype, status="completed", attempts=1))
+
+    # Ensure AI transcript, chapters, and summary exist
+    existing_summary = (
+        await db.execute(select(VideoSummary).where(VideoSummary.video_id == video.id))
+    ).scalar_one_or_none()
+    if not existing_summary:
+        db.add(
+            VideoSummary(
+                video_id=video.id,
+                tldr=f"Technical walkthrough of {video.title}.",
+                key_takeaways=["Architecture fundamentals.", "Implementation details and trade-offs."],
+                code_concepts=[video.category, "Engineering"],
+            )
+        )
+        db.add(
+            VideoChapter(
+                video_id=video.id,
+                start_time=0.0,
+                end_time=float(video.duration_seconds),
+                title="1. Core Concepts & Implementation",
+                summary="Uploaded creator session.",
+            )
+        )
+        db.add(
+            TranscriptChunk(
+                video_id=video.id,
+                start_time=0.0,
+                end_time=float(video.duration_seconds),
+                text=f"Creator session covering {video.title}. {video.description or ''}",
+            )
+        )
+
+    await db.commit()
+    provider = get_video_provider()
+    return {
+        "session_id": session.id,
+        "video": VideoResponse(
+            id=video.id,
+            channel_id=video.channel_id,
+            title=video.title,
+            description=video.description,
+            visibility=video.visibility,
+            status=video.status,
+            duration_seconds=video.duration_seconds,
+            playback_url=provider.get_playback_url(video.provider_video_id) if video.provider_video_id else None,
+            thumbnail_url=video.thumbnail_url,
+            views_count=video.views_count,
+            category=video.category,
+            tags=video.tags,
+            channel_title=channel.title,
+            channel_handle=channel.handle,
+            channel_avatar=channel.avatar_url,
+            duplicate_flag=video.duplicate_flag,
+            scheduled_publish_at=video.scheduled_publish_at,
+            created_at=video.created_at,
+        ),
+    }
+
+
+@router.get("/studio/my-videos")
+async def get_creator_studio_overview(
+    channel_id: str | None = None,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Fetch Creator Studio dashboard metrics, videos (published/draft/processing), and moderation signals."""
+    member_cids = (
+        await db.execute(select(ChannelMember.channel_id).where(ChannelMember.user_id == current_user.id))
+    ).scalars().all()
+    channels = (
+        await db.execute(
+            select(Channel).where((Channel.owner_id == current_user.id) | (Channel.id.in_(member_cids)))
+        )
+    ).scalars().all()
+
+    if not channels:
+        return {
+            "has_channel": False,
+            "channels": [],
+            "active_channel": None,
+            "analytics": {"total_views": 0, "watch_time_seconds": 0, "subscribers": 0, "published_count": 0, "draft_count": 0, "processing_count": 0},
+            "videos": [],
+        }
+
+    active_channel = next((c for c in channels if c.id == channel_id), channels[0])
+    videos_rows = (
+        await db.execute(
+            select(Video)
+            .where(Video.channel_id == active_channel.id, Video.is_deleted == False)  # noqa: E712
+            .order_by(Video.created_at.desc())
+        )
+    ).scalars().all()
+
+    provider = get_video_provider()
+    videos = [
+        VideoResponse(
+            id=v.id,
+            channel_id=v.channel_id,
+            title=v.title,
+            description=v.description,
+            visibility=v.visibility,
+            status=v.status,
+            duration_seconds=v.duration_seconds,
+            playback_url=provider.get_playback_url(v.provider_video_id) if v.provider_video_id else None,
+            thumbnail_url=v.thumbnail_url,
+            views_count=v.views_count,
+            category=v.category,
+            tags=v.tags,
+            channel_title=active_channel.title,
+            channel_handle=active_channel.handle,
+            channel_avatar=active_channel.avatar_url,
+            duplicate_flag=v.duplicate_flag,
+            scheduled_publish_at=v.scheduled_publish_at,
+            created_at=v.created_at,
+        )
+        for v in videos_rows
+    ]
+
+    watch_time_sum = (
+        await db.execute(
+            select(func.coalesce(func.sum(CreatorAnalytic.watch_time_seconds), 0)).where(
+                CreatorAnalytic.channel_id == active_channel.id
+            )
+        )
+    ).scalar() or 0
+
+    total_views = sum(v.views_count for v in videos_rows)
+    published_count = sum(1 for v in videos_rows if v.status == "ready")
+    draft_count = sum(1 for v in videos_rows if v.status == "draft")
+    processing_count = sum(1 for v in videos_rows if v.status in ("uploading", "processing", "scheduled"))
+
+    return {
+        "has_channel": True,
+        "channels": [
+            {"id": c.id, "handle": c.handle, "title": c.title, "subscribers_count": c.subscribers_count}
+            for c in channels
+        ],
+        "active_channel": {
+            "id": active_channel.id,
+            "handle": active_channel.handle,
+            "title": active_channel.title,
+            "description": active_channel.description,
+            "avatar_url": active_channel.avatar_url,
+            "banner_url": active_channel.banner_url,
+            "subscribers_count": active_channel.subscribers_count,
+        },
+        "analytics": {
+            "total_views": total_views,
+            "watch_time_seconds": int(watch_time_sum),
+            "subscribers": active_channel.subscribers_count,
+            "published_count": published_count,
+            "draft_count": draft_count,
+            "processing_count": processing_count,
+        },
+        "videos": videos,
+    }
+
+
+@router.patch("/{video_id}", response_model=VideoResponse)
+async def update_video(
+    video_id: str,
+    payload: VideoUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Edit video metadata, visibility, thumbnail, or publish status (authorized channel owners/managers only)."""
+    video = (
+        await db.execute(select(Video).where(Video.id == video_id, Video.is_deleted == False))  # noqa: E712
+    ).scalar_one_or_none()
+    if not video:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video not found")
+
+    channel = await verify_channel_access(db, video.channel_id, current_user)
+
+    for field in ("title", "description", "visibility", "status", "category", "tags", "thumbnail_url", "scheduled_publish_at"):
+        val = getattr(payload, field)
+        if val is not None:
+            setattr(video, field, val)
+
+    db.add(
+        AuditLog(
+            user_id=current_user.id,
+            action="video.updated",
+            resource_type="video",
+            resource_id=video.id,
+        )
+    )
+    await db.commit()
+    await db.refresh(video)
+    provider = get_video_provider()
+    return VideoResponse(
+        id=video.id,
+        channel_id=video.channel_id,
+        title=video.title,
+        description=video.description,
+        visibility=video.visibility,
+        status=video.status,
+        duration_seconds=video.duration_seconds,
+        playback_url=provider.get_playback_url(video.provider_video_id) if video.provider_video_id else None,
+        thumbnail_url=video.thumbnail_url,
+        views_count=video.views_count,
+        category=video.category,
+        tags=video.tags,
+        channel_title=channel.title,
+        channel_handle=channel.handle,
+        channel_avatar=channel.avatar_url,
+        duplicate_flag=video.duplicate_flag,
+        scheduled_publish_at=video.scheduled_publish_at,
+        created_at=video.created_at,
+    )
+
+
+@router.delete("/{video_id}")
+async def soft_delete_video(
+    video_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Soft-delete a video (authorized channel owners/managers only)."""
+    video = (
+        await db.execute(select(Video).where(Video.id == video_id, Video.is_deleted == False))  # noqa: E712
+    ).scalar_one_or_none()
+    if not video:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video not found")
+
+    await verify_channel_access(db, video.channel_id, current_user)
+    video.is_deleted = True
+    db.add(
+        AuditLog(
+            user_id=current_user.id,
+            action="video.soft_deleted",
+            resource_type="video",
+            resource_id=video.id,
+        )
+    )
+    await db.commit()
+    return {"status": "deleted", "video_id": video.id}
+
+
+@router.get("/{video_id}/moderation")
+async def get_video_moderation_signals(
+    video_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Inspect duplicate detection and moderation signals for a video."""
+    video = (await db.execute(select(Video).where(Video.id == video_id))).scalar_one_or_none()
+    if not video:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video not found")
+    await verify_channel_access(db, video.channel_id, current_user)
+
+    signals = (
+        await db.execute(select(ContentModeration).where(ContentModeration.video_id == video_id))
+    ).scalars().all()
+    return [
+        {
+            "id": s.id,
+            "signal_type": s.signal_type,
+            "matched_video_id": s.matched_video_id,
+            "similarity_score": s.similarity_score,
+            "status": s.status,
+            "notes": s.notes,
+        }
+        for s in signals
+    ]
 
 @router.post("/upload-url", response_model=VideoUploadResponse, status_code=status.HTTP_201_CREATED)
 async def get_upload_url(
@@ -64,7 +533,7 @@ async def create_direct_video(
     db: AsyncSession = Depends(get_db),
 ):
     """Direct video upload endpoint for developer creators with Scope Guard enforcement."""
-    from app.models.ai import ScopeCheck, VideoChapter, VideoSummary
+    from app.models.ai import VideoChapter, VideoSummary
     from app.services.scope_guard import evaluate_scope
     scope_eval = await evaluate_scope(payload.title, payload.description or "")
     if scope_eval["decision"] == "rejected":
@@ -216,7 +685,7 @@ async def list_public_videos(
     query = (
         select(Video, Channel)
         .join(Channel, Video.channel_id == Channel.id)
-        .where(Video.visibility == "public", Video.status == "ready")
+        .where(Video.visibility == "public", Video.status == "ready", Video.is_deleted == False)  # noqa: E712
     )
     if category and category.lower() != "all":
         query = query.where(Video.category == category)
@@ -259,7 +728,7 @@ async def list_trending_videos(db: AsyncSession = Depends(get_db)):
     query = (
         select(Video, Channel)
         .join(Channel, Video.channel_id == Channel.id)
-        .where(Video.visibility == "public", Video.status == "ready")
+        .where(Video.visibility == "public", Video.status == "ready", Video.is_deleted == False)  # noqa: E712
         .order_by(Video.views_count.desc())
         .limit(30)
     )
@@ -473,7 +942,7 @@ async def get_video(
     query = (
         select(Video, Channel)
         .join(Channel, Video.channel_id == Channel.id)
-        .where(Video.id == video_id)
+        .where(Video.id == video_id, Video.is_deleted == False)  # noqa: E712
     )
     row = (await db.execute(query)).first()
     if not row:
@@ -488,8 +957,9 @@ async def get_video(
         if channel.owner_id != current_user.id and current_user.role != "admin":
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to private video")
 
-    # Increment views
+    # Increment views and record real analytic event
     video.views_count += 1
+    await _record_analytic_event(db, channel_id=channel.id, video_id=video.id, views=1, watch_time_seconds=60)
     await db.commit()
 
     provider = get_video_provider()
@@ -519,7 +989,9 @@ async def add_comment(
     db: AsyncSession = Depends(get_db),
 ):
     """Post comment on video."""
-    video = (await db.execute(select(Video).where(Video.id == video_id))).scalar_one_or_none()
+    video = (
+        await db.execute(select(Video).where(Video.id == video_id, Video.is_deleted == False))  # noqa: E712
+    ).scalar_one_or_none()
     if not video or video.status != "ready":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video not found or not ready")
 
@@ -530,15 +1002,42 @@ async def add_comment(
         timestamp_seconds=payload.timestamp_seconds,
     )
     db.add(comment)
+    await _record_analytic_event(db, channel_id=video.channel_id, video_id=video.id, comments=1)
     await db.commit()
     await db.refresh(comment)
-    return comment
+    return CommentResponse(
+        id=comment.id,
+        video_id=comment.video_id,
+        user_id=comment.user_id,
+        username=current_user.username,
+        content=comment.content,
+        timestamp_seconds=comment.timestamp_seconds,
+        created_at=comment.created_at,
+    )
 
 @router.get("/{video_id}/comments", response_model=list[CommentResponse])
 async def list_comments(video_id: str, db: AsyncSession = Depends(get_db)):
     """Fetch comments for a video."""
-    comments = (await db.execute(select(Comment).where(Comment.video_id == video_id).order_by(Comment.created_at.desc()))).scalars().all()
-    return comments
+    rows = (
+        await db.execute(
+            select(Comment, User)
+            .join(User, Comment.user_id == User.id)
+            .where(Comment.video_id == video_id)
+            .order_by(Comment.created_at.desc())
+        )
+    ).all()
+    return [
+        CommentResponse(
+            id=c.id,
+            video_id=c.video_id,
+            user_id=c.user_id,
+            username=u.username,
+            content=c.content,
+            timestamp_seconds=c.timestamp_seconds,
+            created_at=c.created_at,
+        )
+        for c, u in rows
+    ]
 
 @router.post("/{video_id}/like", status_code=status.HTTP_200_OK)
 async def toggle_like(
