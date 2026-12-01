@@ -169,7 +169,7 @@ export const WatchView: React.FC<WatchViewProps> = ({
           );
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }, [video.id]);
 
   const handleAddComment = async (e: React.FormEvent) => {
@@ -257,8 +257,8 @@ export const WatchView: React.FC<WatchViewProps> = ({
           <button
             onClick={() => setMode("watch")}
             className={`px-3 py-1.5 rounded-md text-xs font-semibold transition ${mode === "watch"
-                ? "bg-blue-600 text-white shadow-sm"
-                : "text-zinc-400 hover:text-zinc-200"
+              ? "bg-blue-600 text-white shadow-sm"
+              : "text-zinc-400 hover:text-zinc-200"
               }`}
           >
             Watch Mode
@@ -266,8 +266,8 @@ export const WatchView: React.FC<WatchViewProps> = ({
           <button
             onClick={() => setMode("learn")}
             className={`px-3 py-1.5 rounded-md text-xs font-semibold transition ${mode === "learn"
-                ? "bg-blue-600 text-white shadow-sm"
-                : "text-zinc-400 hover:text-zinc-200"
+              ? "bg-blue-600 text-white shadow-sm"
+              : "text-zinc-400 hover:text-zinc-200"
               }`}
           >
             Learn & Transcript
@@ -275,8 +275,8 @@ export const WatchView: React.FC<WatchViewProps> = ({
           <button
             onClick={() => setMode("build_along")}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition ${mode === "build_along"
-                ? "bg-indigo-600 text-white shadow-sm"
-                : "text-zinc-400 hover:text-zinc-200"
+              ? "bg-indigo-600 text-white shadow-sm"
+              : "text-zinc-400 hover:text-zinc-200"
               }`}
           >
             <Terminal className="w-3.5 h-3.5 text-indigo-400" />
@@ -329,8 +329,8 @@ export const WatchView: React.FC<WatchViewProps> = ({
               <button
                 onClick={() => onToggleSubscribe(video.channel_handle || "systemdesign")}
                 className={`ml-3 px-4 py-1.5 rounded-lg text-xs font-semibold transition ${isSubscribed
-                    ? "bg-[#181c28] text-zinc-300 hover:bg-[#222736] border border-[#272e40]"
-                    : "bg-blue-600 hover:bg-blue-500 text-white shadow-sm"
+                  ? "bg-[#181c28] text-zinc-300 hover:bg-[#222736] border border-[#272e40]"
+                  : "bg-blue-600 hover:bg-blue-500 text-white shadow-sm"
                   }`}
               >
                 {isSubscribed ? "Subscribed" : "Subscribe"}
@@ -342,8 +342,8 @@ export const WatchView: React.FC<WatchViewProps> = ({
               <button
                 onClick={() => onToggleLike(video.id)}
                 className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition ${isLiked
-                    ? "bg-blue-600/20 text-blue-400 border border-blue-500/30"
-                    : "bg-[#141722] hover:bg-[#1a1f2e] text-zinc-300 border border-[#222738]"
+                  ? "bg-blue-600/20 text-blue-400 border border-blue-500/30"
+                  : "bg-[#141722] hover:bg-[#1a1f2e] text-zinc-300 border border-[#222738]"
                   }`}
               >
                 <ThumbsUp className="w-3.5 h-3.5" />
@@ -361,8 +361,8 @@ export const WatchView: React.FC<WatchViewProps> = ({
               <button
                 onClick={() => onToggleSave(video.id)}
                 className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition ${isSaved
-                    ? "bg-blue-600/20 text-blue-400 border border-blue-500/30"
-                    : "bg-[#141722] hover:bg-[#1a1f2e] text-zinc-300 border border-[#222738]"
+                  ? "bg-blue-600/20 text-blue-400 border border-blue-500/30"
+                  : "bg-[#141722] hover:bg-[#1a1f2e] text-zinc-300 border border-[#222738]"
                   }`}
               >
                 <Bookmark className="w-3.5 h-3.5" />
@@ -438,8 +438,8 @@ export const WatchView: React.FC<WatchViewProps> = ({
             <button
               onClick={() => setActiveTab("ai_tutor")}
               className={`flex items-center gap-2 px-4 py-2 text-xs font-semibold border-b-2 transition ${activeTab === "ai_tutor"
-                  ? "border-blue-500 text-blue-400"
-                  : "border-transparent text-zinc-400 hover:text-zinc-200"
+                ? "border-blue-500 text-blue-400"
+                : "border-transparent text-zinc-400 hover:text-zinc-200"
                 }`}
             >
               <Sparkles className="w-3.5 h-3.5" />
@@ -448,8 +448,8 @@ export const WatchView: React.FC<WatchViewProps> = ({
             <button
               onClick={() => setActiveTab("chapters")}
               className={`flex items-center gap-2 px-4 py-2 text-xs font-semibold border-b-2 transition ${activeTab === "chapters"
-                  ? "border-blue-500 text-blue-400"
-                  : "border-transparent text-zinc-400 hover:text-zinc-200"
+                ? "border-blue-500 text-blue-400"
+                : "border-transparent text-zinc-400 hover:text-zinc-200"
                 }`}
             >
               <Clock className="w-3.5 h-3.5" />
@@ -458,8 +458,8 @@ export const WatchView: React.FC<WatchViewProps> = ({
             <button
               onClick={() => setActiveTab("comments")}
               className={`flex items-center gap-2 px-4 py-2 text-xs font-semibold border-b-2 transition ${activeTab === "comments"
-                  ? "border-blue-500 text-blue-400"
-                  : "border-transparent text-zinc-400 hover:text-zinc-200"
+                ? "border-blue-500 text-blue-400"
+                : "border-transparent text-zinc-400 hover:text-zinc-200"
                 }`}
             >
               <BookOpen className="w-3.5 h-3.5" />

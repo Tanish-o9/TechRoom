@@ -257,13 +257,25 @@ export default function App() {
     }).catch(() => {});
   };
 
-  const handleToggleSubscribe = (handle: string) => {
+  const handleToggleSubscribe = async (handle: string) => {
+    const token = localStorage.getItem("techroom_token");
+    if (!token) {
+      setAuthModalMode("login");
+      setAuthModalOpen(true);
+      return;
+    }
     setSubscribedChannels((prev) => {
       const next = new Set(prev);
       if (next.has(handle)) next.delete(handle);
       else next.add(handle);
       return next;
     });
+    if (activeVideo?.channel_id) {
+      fetch(`/api/v1/channels/${activeVideo.channel_id}/subscribe`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    }
   };
 
   const handleOpenMission = (missionId: string) => {
