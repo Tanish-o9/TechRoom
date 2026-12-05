@@ -1,11 +1,15 @@
+import asyncio
 import hashlib
 import json
+import logging
 import time
 from typing import Any
 
 import httpx
 
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
 
 
 class LLMGateway:
@@ -48,8 +52,10 @@ class LLMGateway:
             else settings.LLM_GATEWAY_DEFAULT_MODEL
         )
 
-        # Route to live external provider if configured
-        if settings.OPENAI_API_KEY:
+        # Route to live external provider if configured (prefer Gemini for RAG QA when available)
+        if task == "rag_qa" and settings.GEMINI_API_KEY:
+            result = await self._invoke_gemini(system_prompt, user_prompt, target_model)
+        elif settings.OPENAI_API_KEY:
             result = await self._invoke_openai(system_prompt, user_prompt)
         elif settings.GEMINI_API_KEY:
             result = await self._invoke_gemini(system_prompt, user_prompt, target_model)
@@ -76,36 +82,66 @@ class LLMGateway:
         }
 
     async def _invoke_openai(self, system_prompt: str, user_prompt: str) -> dict[str, Any]:
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            resp = await client.post(
-                "https://api.openai.com/v1/chat/completions",
-                headers={"Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
-                json={
-                    "model": "gpt-4o-mini",
-                    "response_format": {"type": "json_object"},
-                    "messages": [
-                        {"role": "system", "content": system_prompt + " Respond with valid JSON."},
-                        {"role": "user", "content": user_prompt},
-                    ],
-                },
-            )
-            resp.raise_for_status()
-            content = resp.json()["choices"][0]["message"]["content"]
-            return json.loads(content)
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                async with httpx.AsyncClient(timeout=20.0) as client:
+                    resp = await client.post(
+                        "https://api.openai.com/v1/chat/completions",
+                        headers={"Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
+                        json={
+                            "model": "gpt-4o-mini",
+                            "response_format": {"type": "json_object"},
+                            "messages": [
+                                {"role": "system", "content": system_prompt + " Respond with valid JSON."},
+                                {"role": "user", "content": user_prompt},
+                            ],
+                        },
+                    )
+                    if resp.status_code in (429, 500, 502, 503, 504):
+                        raise httpx.HTTPStatusError(
+                            f"OpenAI transient status {resp.status_code}",
+                            request=resp.request,
+                            response=resp,
+                        )
+                    resp.raise_for_status()
+                    content = resp.json()["choices"][0]["message"]["content"]
+                    return json.loads(content)
+            except (httpx.TimeoutException, httpx.HTTPStatusError, httpx.RequestError) as exc:
+                last_exc = exc
+                logger.warning("OpenAI LLM attempt %s failed: %s", attempt + 1, exc)
+                if attempt < 2:
+                    await asyncio.sleep(0.5 * (2**attempt))
+        raise RuntimeError(f"OpenAI LLM call failed after retries: {last_exc}") from last_exc
 
     async def _invoke_gemini(self, system_prompt: str, user_prompt: str, model: str) -> dict[str, Any]:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={settings.GEMINI_API_KEY}"
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            resp = await client.post(
-                url,
-                json={
-                    "contents": [{"parts": [{"text": f"{system_prompt}\nRespond with JSON.\n\n{user_prompt}"}]}],
-                    "generationConfig": {"responseMimeType": "application/json"},
-                },
-            )
-            resp.raise_for_status()
-            text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-            return json.loads(text)
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                async with httpx.AsyncClient(timeout=20.0) as client:
+                    resp = await client.post(
+                        url,
+                        json={
+                            "contents": [{"parts": [{"text": f"{system_prompt}\nRespond with JSON.\n\n{user_prompt}"}]}],
+                            "generationConfig": {"responseMimeType": "application/json"},
+                        },
+                    )
+                    if resp.status_code in (429, 500, 502, 503, 504):
+                        raise httpx.HTTPStatusError(
+                            f"Gemini transient status {resp.status_code}",
+                            request=resp.request,
+                            response=resp,
+                        )
+                    resp.raise_for_status()
+                    text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+                    return json.loads(text)
+            except (httpx.TimeoutException, httpx.HTTPStatusError, httpx.RequestError) as exc:
+                last_exc = exc
+                logger.warning("Gemini LLM attempt %s failed: %s", attempt + 1, exc)
+                if attempt < 2:
+                    await asyncio.sleep(0.5 * (2**attempt))
+        raise RuntimeError(f"Gemini LLM call failed after retries: {last_exc}") from last_exc
 
     async def _invoke_dev_deterministic(self, task: str, user_prompt: str) -> dict[str, Any]:
         """Deterministic dev/test fallback when external AI credentials are not configured."""

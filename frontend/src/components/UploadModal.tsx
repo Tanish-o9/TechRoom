@@ -131,6 +131,22 @@ export const UploadModal: React.FC<UploadModalProps> = ({
         setDuplicateWarning(sessionData.duplicate_signals[0].notes);
       }
 
+      if (selectedFile && sessionData.upload_url && !String(sessionData.upload_url).includes("mock-upload")) {
+        setProgress(55);
+        setStageText("Uploading media file directly to Cloudflare Stream...");
+        const formData = new FormData();
+        formData.append("file", selectedFile);
+        const directUploadRes = await fetch(sessionData.upload_url, {
+          method: "POST",
+          body: formData,
+        });
+        if (!directUploadRes.ok) {
+          setErrorMsg("Direct video upload to provider failed. Retry using the same session.");
+          setEvaluating(false);
+          return;
+        }
+      }
+
       setProgress(70);
       setStageText("Transcoding HLS, extracting Whisper transcript & AI chapters...");
 

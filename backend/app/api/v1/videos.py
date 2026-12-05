@@ -657,19 +657,23 @@ async def provider_webhook(
     )
     db.add(provider_event)
 
-    # Update video state if ready
+    # Update video state based on provider webhook state (ready vs error/failed)
     provider_video_id = payload.get("uid") or payload.get("video_uid")
+    webhook_state = str(payload.get("status", {}).get("state", "ready")).lower()
     video = (await db.execute(select(Video).where(Video.provider_video_id == provider_video_id))).scalar_one_or_none()
     if video:
-        video.status = "ready"
-        video.duration_seconds = int(payload.get("duration", 0))
+        if webhook_state in {"error", "failed"}:
+            video.status = "failed"
+        else:
+            video.status = "ready"
+            video.duration_seconds = int(payload.get("duration", 0))
 
-        # Enqueue Outbox event for AI indexing & transcript worker
-        outbox_event = OutboxEvent(
-            event_type="video.ready",
-            payload={"video_id": video.id, "channel_id": video.channel_id},
-        )
-        db.add(outbox_event)
+            # Enqueue Outbox event for AI indexing & transcript worker
+            outbox_event = OutboxEvent(
+                event_type="video.ready",
+                payload={"video_id": video.id, "channel_id": video.channel_id},
+            )
+            db.add(outbox_event)
 
     await db.commit()
     return {"status": "accepted", "event_id": event_id}
