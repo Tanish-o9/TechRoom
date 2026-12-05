@@ -20,5 +20,6 @@
 | **Ruff Lint** | **PASSED** (`All checks passed!`) | `backend`, `sandbox_runner`, `scripts/staging_validate.py`, `performance/load_test.py` |
 | **Backend Pytest** | **PASSED** (`42 passed in 85.44s`) | Includes `test_phase4_1.py`, `test_phase4_*.py`, `test_security_gap_closure.py`, Alembic schema parity |
 | **Frontend Build** | **PASSED** (`tsc --noEmit` + `vite build` in `4.58s`) | `1640` modules |
-| **Playwright Chromium E2E** | **PASSED** | Verified against live Vite + FastAPI |
-| **Live External Providers (Cloudflare / OpenAI / Gemini / Whisper / Qdrant) & Local PG16 Benchmark** | **BLOCKED** | External API keys unset and Docker Desktop daemon off on local Windows host; CI workflows [staging-validation.yml](file:///c:/Users/tanis/Projects/TechRoom/.github/workflows/staging-validation.yml) & [performance-smoke.yml](file:///c:/Users/tanis/Projects/TechRoom/.github/workflows/performance-smoke.yml) cover Docker/PG16/Redis7/Qdrant in GitHub Actions |
+| **Playwright Chromium E2E** | **PASSED** | Verified locally and in CI ([Run 46705190855](https://github.com/Tanish-o9/TechRoom/actions/runs/46705190855)) |
+| **Live PG16 + Redis 7 + Qdrant + Multi-Worker CI** | **PASSED** | Verified in CI ([Run 46705190601](https://github.com/Tanish-o9/TechRoom/actions/runs/46705190601), [Run 46705190875](https://github.com/Tanish-o9/TechRoom/actions/runs/46705190875)); see [PHASE_4_1_CLOSURE_REPORT.md](file:///c:/Users/tanis/Projects/TechRoom/docs/PHASE_4_1_CLOSURE_REPORT.md) |
+| **Live External Providers (Cloudflare / OpenAI / Gemini / Whisper)** | **BLOCKED** | External API keys unset (`CLOUDFLARE_STREAM_*`, `OPENAI_API_KEY`, `GEMINI_API_KEY`); secret-gated live checks prepared in `phase-4-1-live-validation.yml` |
