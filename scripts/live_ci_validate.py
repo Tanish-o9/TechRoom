@@ -10,6 +10,7 @@ import os
 import uuid
 
 import httpx
+import websockets
 
 API_W1 = os.environ.get("STAGING_API_1", "http://127.0.0.1:8001")
 API_W2 = os.environ.get("STAGING_API_2", "http://127.0.0.1:8002")
@@ -209,8 +210,103 @@ async def validate_optional_external_providers() -> dict:
     return status
 
 
+async def validate_concurrent_multi_user_and_rooms() -> None:
+    """Phase 3: Concurrent uploads, simultaneous AI processing, and multi-user room sync/reconnect."""
+    _, _, h_owner = _reg_login(API_W1, "mu_own")
+    _, _, h_u2 = _reg_login(API_W1, "mu_u2")
+    _, _, h_outsider = _reg_login(API_W1, "mu_out")
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        chan_r = await client.post(
+            f"{API_W1}/api/v1/channels",
+            json={"title": "MultiUserChan", "handle": f"mu-{uuid.uuid4().hex[:6]}"},
+            headers=h_owner,
+        )
+        assert chan_r.status_code == 201
+        chan_id = chan_r.json()["id"]
+
+        # Concurrent video upload sessions
+        async def _create_up(idx: int):
+            r = await client.post(
+                f"{API_W1}/api/v1/videos/upload-sessions",
+                json={
+                    "channel_id": chan_id,
+                    "title": f"Concurrent Video {idx}",
+                    "description": "Concurrency & Raft",
+                    "filename": f"c{idx}.mp4",
+                    "content_type": "video/mp4",
+                    "file_size_bytes": 2048,
+                    "visibility": "public",
+                },
+                headers=h_owner,
+            )
+            assert r.status_code == 201, r.text
+            return r.json()["video_id"]
+
+        vids = await asyncio.gather(*[_create_up(i) for i in range(3)])
+
+        # Simultaneous AI processing calls on the same video -> atomic claim prevents duplicate/500
+        r_a, r_b = await asyncio.gather(
+            client.post(f"{API_W1}/api/v1/ai/process/{vids[0]}", headers=h_owner),
+            client.post(f"{API_W2}/api/v1/ai/process/{vids[0]}", headers=h_owner),
+        )
+        assert r_a.status_code == 200 and r_b.status_code == 200
+        statuses = {r_a.json()["status"], r_b.json()["status"]}
+        assert "processed" in statuses or statuses == {"already_processed"}
+
+        # Multi-user Engineering Room across W1 & W2 + disconnect/reconnect
+        room_r = await client.post(
+            f"{API_W1}/api/v1/engineering/rooms",
+            json={"title": "Multi-User Room", "topic": "PubSub", "visibility": "public"},
+            headers=h_owner,
+        )
+        assert room_r.status_code == 201
+        room_id = room_r.json()["id"]
+
+        t1 = (await client.post(f"{API_W1}/api/v1/engineering/rooms/{room_id}/ws-ticket", headers=h_owner)).json()["ticket"]
+        t2 = (await client.post(f"{API_W2}/api/v1/engineering/rooms/{room_id}/ws-ticket", headers=h_u2)).json()["ticket"]
+
+        ws1_url = API_W1.replace("http://", "ws://") + f"/api/v1/engineering/rooms/{room_id}/ws?ticket={t1}"
+        ws2_url = API_W2.replace("http://", "ws://") + f"/api/v1/engineering/rooms/{room_id}/ws?ticket={t2}"
+
+        async with websockets.connect(ws1_url, open_timeout=5.0) as ws1:
+            await asyncio.wait_for(ws1.recv(), timeout=5.0)
+            async with websockets.connect(ws2_url, open_timeout=5.0) as ws2:
+                await asyncio.wait_for(ws2.recv(), timeout=5.0)
+                await ws1.send(json.dumps({"type": "chat", "text": "sync_check_1"}))
+                got = False
+                for _ in range(5):
+                    m = json.loads(await asyncio.wait_for(ws2.recv(), timeout=5.0))
+                    if m.get("type") == "chat" and m.get("text") == "sync_check_1":
+                        got = True
+                        break
+                assert got, "Multi-user WS sync failed"
+
+        # Reconnect user 2 with a fresh ticket
+        t2_re = (await client.post(f"{API_W2}/api/v1/engineering/rooms/{room_id}/ws-ticket", headers=h_u2)).json()["ticket"]
+        async with websockets.connect(
+            API_W2.replace("http://", "ws://") + f"/api/v1/engineering/rooms/{room_id}/ws?ticket={t2_re}",
+            open_timeout=5.0,
+        ) as ws2_re:
+            pres = json.loads(await asyncio.wait_for(ws2_re.recv(), timeout=5.0))
+            assert pres["type"] == "presence"
+
+        # Private room unauthorized access check
+        priv_r = await client.post(
+            f"{API_W1}/api/v1/engineering/rooms",
+            json={"title": "Private Multi-User", "topic": "AuthZ", "visibility": "private"},
+            headers=h_owner,
+        )
+        assert (
+            await client.post(f"{API_W1}/api/v1/engineering/rooms/{priv_r.json()['id']}/ws-ticket", headers=h_outsider)
+        ).status_code == 403
+
+    print("[PASS] Concurrent uploads, simultaneous AI jobs, multi-user WS sync, and reconnect")
+
+
 if __name__ == "__main__":
     validate_cross_worker_logout_and_social()
     validate_live_qdrant_rag()
+    asyncio.run(validate_concurrent_multi_user_and_rooms())
     asyncio.run(validate_optional_external_providers())
     print("PHASE_4_1_LIVE_CI_OK")
