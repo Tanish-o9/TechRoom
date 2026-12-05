@@ -1,54 +1,39 @@
 # TechRoom — Staging Deployment & Validation Report
 
-**Date:** 2026-12-01  
-**Verified Commit SHA:** `b801b38abb0196a4191f8d75bee8e33b34370a67` (`b801b38`)  
-**CI Staging Workflow Run:** https://github.com/Tanish-o9/TechRoom/actions/runs/46690706476  
-**Final CI Status:** `CI workflow passed completely`
+**Date:** 2026-12-05  
+**Latest Verified CI Commit:** `d637b19` (`main`)  
+**Phase 6 Overlay Added:** `docker-compose.staging.yml`  
+**External Cloud Staging Deployment:** **BLOCKED** (No external staging host provisioned locally; Docker Desktop daemon stopped on Windows host)
 
 ---
 
-## 1. Infrastructure Versions (Live CI Staging)
+## 1. Staging Infrastructure Architecture
 
-| Component | Image / Version |
-| --- | --- |
-| **Runner OS** | GitHub Actions `ubuntu-latest` |
-| **Python** | `3.13` |
-| **PostgreSQL** | `postgres:16-alpine` |
-| **Redis** | `redis:7-alpine` |
-| **Qdrant** | `qdrant/qdrant:latest` |
-| **Sandbox Container** | `python:3.13-slim` |
-| **API Processes** | 2 independent `uvicorn app.main:app` workers (`127.0.0.1:8001`, `127.0.0.1:8002`) |
-| **Background Worker** | `celery -A app.worker.celery_app worker` |
+- **Compose Base + Overlay**: `docker-compose.yml` + `docker-compose.staging.yml`
+- **Reverse Proxy**: `Caddyfile` (`/api/*` -> `api:8000`, SPA `/srv/frontend`, HSTS, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`)
+- **Database**: `postgres:16-alpine` (Alembic migrations `0000` → `0003`)
+- **Cache / PubSub / Rate Limit / Revocation**: `redis:7-alpine`
+- **Vector Store**: `qdrant/qdrant:latest`
+- **Sandbox Runner**: `sandbox_runner` (`python:3.13-slim` isolated execution containers)
+- **Workers**: Multi-worker `uvicorn app.main:app` + `celery -A app.worker.celery_app worker`
 
 ---
 
-## 2. Live CI Staging Validation Results (Run `46690706476`)
+## 2. Live CI Staging Validation Ledger
 
-| Step | Check | Actual Result | Environment | Mocked vs Live |
-| --- | --- | --- | --- | --- |
-| Step 6 | `pg_isready` + `redis-cli ping` polling | **PASSED** (`success`) | `ubuntu-latest` + PG16 + Redis 7 | **Live** |
-| Step 7 | `alembic upgrade head` → `alembic downgrade 0001_ecosystem` → `alembic upgrade head` | **PASSED** (`success`) | PostgreSQL 16 | **Live** |
-| Step 8 | Start `sandbox-runner`, 2 API workers (`multi_worker_pubsub` readiness polling), and Celery (`kill -0`) | **PASSED** (`success`) | `ubuntu-latest` + Redis 7 + PG16 | **Live** |
-| Step 9 | `python scripts/staging_validate.py` + `docker ps -a --filter "name=techroom-sbx-"` container leak check (`0` remaining) | **PASSED** (`success`) | Live 2-worker API + Redis 7 + PG16 + Docker | **Live** |
-| Step 11 | Cleanup background processes (`sandbox`, `api1`, `api2`, `celery`) | **PASSED** (`success`) | `ubuntu-latest` | **Live** |
-
-`scripts/staging_validate.py` verified:
-- Both API workers (`8001`, `8002`) running with distinct `worker_id`s and `ws_pubsub.mode == "multi_worker_pubsub"`.
-- Cross-worker WebSocket Pub/Sub message delivery (`worker 1` -> `worker 2`).
-- Explicit WebSocket rejection (`assert_ws_rejected`, accepting only HTTP `401/403` or WS `1008`) for replayed single-use Redis tickets and revoked room members with previously issued tickets.
-- Real Docker `sandbox-runner` execution (`print(7 * 6)` -> `42`), infinite-loop timeout, `16 KB` output overflow truncation, and zero leftover `techroom-sbx-*` containers.
+### Phase 4.1 / 4.2 / 5 CI Runs (Observed `success`)
+- **Run `46690706476`** (`b801b38`): `TechRoom Staging Integration` — `success` (PG16 migrations `head -> 0001_ecosystem -> head`, 2-worker API Pub/Sub, WS ticket single-use & revoked member rejection, Docker sandbox execution `42` + timeout + 16 KB truncation + 0 leaked containers).
+- **Runs `46705190601`, `46705190875`, `46705190855`** (`858151d`): `Phase 4.1 Live Validation & PG16 Benchmark`, `TechRoom Staging Integration`, `TechRoom CI` — all `success` (includes live Qdrant & Redis 7 revocation).
+- **Runs `47506628398`, `47506628342`, `47506628305`** (`d637b19`): All 3 workflows — `success` (includes full-schema PG16 backup/restore verification across all tables, FKs, uniques, indexes, plus 25–200 user load tests).
 
 ---
 
-## 3. Local Development Verification Results
+## 3. Phase 6 Staging Gaps Closed & Remaining Blockers
 
-| Check | Exact Command | Actual Result | Mocked vs Live |
-| --- | --- | --- | --- |
-| **Ruff Lint** | `.venv\Scripts\ruff check backend sandbox_runner scripts/staging_validate.py` | **PASSED** (`All checks passed!`) | Live static analysis |
-| **Backend Pytest Suite** | `.venv\Scripts\python -m pytest backend/tests -v` | **PASSED** (`35 passed, 5 warnings in 94.55s`) | Mixed (live FastAPI/SQLite + unit tests for `assert_ws_rejected`, mocked Redis/Docker `Popen`) |
-
----
-
-## 4. Remaining Limitations
-- Docker Desktop daemon is not running on the local Windows development host (`npipe:////./pipe/dockerDesktopLinuxEngine` unavailable), so live container execution runs in GitHub Actions CI rather than locally.
-- `sandbox-runner` still mounts `/var/run/docker.sock` inside its isolated service; production multi-tenant deployments should migrate `sandbox-runner` to a dedicated VM with **gVisor (`runsc`)** or **Firecracker**.
+- **Closed in Phase 6**:
+  - `backend/app/main.py` now parses `settings.ALLOWED_ORIGINS` in staging/production instead of hardcoding `http://localhost:5173`.
+  - `docker-compose.staging.yml` sets `ENVIRONMENT=staging`, `ALLOW_DEV_IN_MEMORY_FALLBACK=false`, `ALLOWED_ORIGINS`, `QDRANT_URL`, and `QDRANT_API_KEY`.
+  - `scripts/backup_staging.sh` automates `pg_dump` + Qdrant collection snapshot.
+- **Remaining Blockers for Live Cloud Staging**:
+  - Provision a Docker-capable Linux host with DNS pointing `${TECHROOM_DOMAIN}` to Caddy (`80/443`).
+  - Populate `.env` with real Cloudflare Stream, OpenAI, Gemini, and Qdrant secrets and run `docker compose -f docker-compose.yml -f docker-compose.staging.yml up -d --build`.

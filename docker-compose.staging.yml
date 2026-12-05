@@ -1,0 +1,17 @@
+# Dedicated staging overlay separating staging from dev and production.
+# Usage: docker compose -f docker-compose.prod.yml -f docker-compose.staging.yml up -d --build
+services:
+  api:
+    environment:
+      - ENVIRONMENT=staging
+      - ALLOW_DEV_IN_MEMORY_FALLBACK=false
+      - ALLOWED_ORIGINS=https://${TECHROOM_DOMAIN:?TECHROOM_DOMAIN required}
+      - QDRANT_URL=${QDRANT_URL:-http://qdrant:6333}
+      - QDRANT_API_KEY=${QDRANT_API_KEY:-}
+
+  worker:
+    environment:
+      - ENVIRONMENT=staging
+      - ALLOW_DEV_IN_MEMORY_FALLBACK=false
+      - QDRANT_URL=${QDRANT_URL:-http://qdrant:6333}
+      - QDRANT_API_KEY=${QDRANT_API_KEY:-}

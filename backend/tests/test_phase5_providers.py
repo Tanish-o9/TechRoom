@@ -74,3 +74,24 @@ def test_phase5_webhook_processing_failure_and_recovery():
         assert ok_wh.status_code == 200
         studio2 = client.get("/api/v1/videos/studio/my-videos", headers=h).json()["videos"]
         assert any(v["id"] == vid and v["status"] == "ready" for v in studio2)
+
+
+def test_phase6_cors_honors_allowed_origins(monkeypatch):
+    from app.main import create_application
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "staging")
+    monkeypatch.setattr(settings, "DEBUG", False)
+    monkeypatch.setattr(settings, "ALLOWED_ORIGINS", "https://staging.techroom.dev")
+    staging_app = create_application()
+    with TestClient(staging_app) as client:
+        ok = client.options(
+            "/api/v1/health",
+            headers={"Origin": "https://staging.techroom.dev", "Access-Control-Request-Method": "GET"},
+        )
+        assert ok.headers.get("access-control-allow-origin") == "https://staging.techroom.dev"
+
+        bad = client.options(
+            "/api/v1/health",
+            headers={"Origin": "https://evil.example.com", "Access-Control-Request-Method": "GET"},
+        )
+        assert bad.headers.get("access-control-allow-origin") is None
