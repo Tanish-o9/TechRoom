@@ -254,6 +254,40 @@ async def validate_concurrent_multi_user_and_rooms() -> None:
         statuses = {r_a.json()["status"], r_b.json()["status"]}
         assert "processed" in statuses or statuses == {"already_processed"}
 
+        # Verify DB has exactly 1 VideoProcessingJob row for (vids[0], 'rag_index') and test failed-job retry
+        from sqlalchemy import select
+
+        from app.core.database import AsyncSessionLocal
+        from app.models.video import VideoProcessingJob
+
+        async with AsyncSessionLocal() as db:
+            jobs = (
+                await db.execute(
+                    select(VideoProcessingJob).where(
+                        VideoProcessingJob.video_id == vids[0],
+                        VideoProcessingJob.job_type == "rag_index",
+                    )
+                )
+            ).scalars().all()
+            assert len(jobs) == 1 and jobs[0].status == "completed", f"Expected 1 completed job, got {jobs}"
+
+            # Insert failed job on vids[1] and verify retry increments attempts -> 2 and completes
+            db.add(VideoProcessingJob(video_id=vids[1], job_type="rag_index", status="failed", attempts=1, error_message="simulated"))
+            await db.commit()
+
+        retry_r = await client.post(f"{API_W1}/api/v1/ai/process/{vids[1]}", headers=h_owner)
+        assert retry_r.status_code == 200 and retry_r.json()["status"] == "processed"
+        async with AsyncSessionLocal() as db:
+            retried = (
+                await db.execute(
+                    select(VideoProcessingJob).where(
+                        VideoProcessingJob.video_id == vids[1],
+                        VideoProcessingJob.job_type == "rag_index",
+                    )
+                )
+            ).scalar_one()
+            assert retried.status == "completed" and retried.attempts == 2, f"Expected attempts=2, got {retried.attempts}"
+
         # Multi-user Engineering Room across W1 & W2 + disconnect/reconnect
         room_r = await client.post(
             f"{API_W1}/api/v1/engineering/rooms",

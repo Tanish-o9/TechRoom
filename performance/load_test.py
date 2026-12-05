@@ -25,13 +25,14 @@ async def _run_http_stage(base_url: str, concurrency: int, duration_sec: float) 
     latencies_ms: list[float] = []
     health_ms: list[float] = []
     errors = 0
+    timeouts = 0
     total = 0
     stop_at = time.perf_counter() + duration_sec
 
     limits = httpx.Limits(max_connections=concurrency + 20, max_keepalive_connections=concurrency + 10)
     async with httpx.AsyncClient(base_url=base_url, timeout=10.0, limits=limits) as client:
         async def _worker():
-            nonlocal errors, total
+            nonlocal errors, timeouts, total
             endpoints = [
                 ("/api/v1/health", True),
                 ("/api/v1/videos", False),
@@ -51,6 +52,10 @@ async def _run_http_stage(base_url: str, concurrency: int, duration_sec: float) 
                         health_ms.append(dt)
                     if resp.status_code >= 500 or resp.status_code == 429:
                         errors += 1
+                except httpx.TimeoutException:
+                    total += 1
+                    timeouts += 1
+                    errors += 1
                 except Exception:
                     total += 1
                     errors += 1
@@ -68,6 +73,8 @@ async def _run_http_stage(base_url: str, concurrency: int, duration_sec: float) 
         "rps": round(total / elapsed, 2) if elapsed > 0 else 0.0,
         "errors": errors,
         "error_rate_pct": round((errors / total) * 100.0, 3) if total else 0.0,
+        "timeouts": timeouts,
+        "timeout_rate_pct": round((timeouts / total) * 100.0, 3) if total else 0.0,
         "p50_ms": round(statistics.median(latencies_ms), 2) if latencies_ms else 0.0,
         "p95_ms": round(_percentile(latencies_ms, 95), 2),
         "p99_ms": round(_percentile(latencies_ms, 99), 2),
@@ -126,13 +133,19 @@ async def main():
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
     parser.add_argument("--stages", default="25,50,100")
     parser.add_argument("--duration", type=float, default=5.0)
+    parser.add_argument("--sustained-concurrency", type=int, default=0)
+    parser.add_argument("--sustained-duration", type=float, default=15.0)
     parser.add_argument("--ws-count", type=int, default=25)
     args = parser.parse_args()
 
-    results = {"http_stages": [], "ws_burst": None}
+    results = {"http_stages": [], "sustained_stage": None, "ws_burst": None}
     for c in [int(x.strip()) for x in args.stages.split(",") if x.strip()]:
         res = await _run_http_stage(args.base_url, c, args.duration)
         results["http_stages"].append(res)
+    if args.sustained_concurrency > 0:
+        results["sustained_stage"] = await _run_http_stage(
+            args.base_url, args.sustained_concurrency, args.sustained_duration
+        )
     results["ws_burst"] = await _run_ws_burst(args.base_url, args.ws_count)
     print(json.dumps(results, indent=2))
 
