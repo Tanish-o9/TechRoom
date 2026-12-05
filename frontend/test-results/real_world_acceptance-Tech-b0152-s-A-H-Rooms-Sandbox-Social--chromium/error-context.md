@@ -1,0 +1,263 @@
+# Instructions
+
+- Following Playwright test failed.
+- Explain why, be concise, respect Playwright best practices.
+- Provide a snippet of code with the fix, if possible.
+
+# Test info
+
+- Name: real_world_acceptance.spec.ts >> TechRoom Real-World Product Acceptance >> Full Real-World User Journeys (Tests A-H, Rooms, Sandbox, Social)
+- Location: e2e\real_world_acceptance.spec.ts:10:3
+
+# Error details
+
+```
+Test timeout of 45000ms exceeded.
+```
+
+# Page snapshot
+
+```yaml
+- generic [ref=e3]:
+  - banner [ref=e4]:
+    - generic [ref=e6]:
+      - textbox "Search systems, code concepts, errors, missions..." [ref=e10]
+      - button "⌘K" [ref=e11] [cursor=pointer]
+    - generic [ref=e15]:
+      - generic [ref=e16]: Scope Guard
+      - button "IDE" [ref=e21] [cursor=pointer]
+      - button "AI Copilot" [ref=e25] [cursor=pointer]
+      - generic [ref=e29]:
+        - button "Sign In" [active] [ref=e30] [cursor=pointer]
+        - button "Sign Up" [ref=e35] [cursor=pointer]
+  - generic [ref=e37]:
+    - complementary [ref=e38]:
+      - generic [ref=e39]:
+        - generic [ref=e45] [cursor=pointer]:
+          - generic [ref=e46]: Tech
+          - generic [ref=e47]: Room
+          - generic [ref=e48]: v2.4
+        - button "Collapse sidebar" [ref=e49] [cursor=pointer]
+      - generic [ref=e52]:
+        - generic [ref=e53]:
+          - generic [ref=e54]: DISCOVER
+          - button "Home" [ref=e55] [cursor=pointer]
+          - button "Explore" [ref=e63] [cursor=pointer]
+          - button "Search & Cmd+K ⌘K" [ref=e68] [cursor=pointer]:
+            - generic [ref=e72]: Search & Cmd+K
+            - generic [ref=e73]: ⌘K
+        - generic [ref=e74]:
+          - generic [ref=e75]: ENGINEER
+          - button "Missions 2" [ref=e76] [cursor=pointer]:
+            - generic [ref=e81]: Missions
+            - generic [ref=e82]: "2"
+          - button "Build Workspace" [ref=e83] [cursor=pointer]
+          - button "Projects" [ref=e87] [cursor=pointer]
+          - button "Battle Arena Live" [ref=e94] [cursor=pointer]:
+            - generic [ref=e104]: Battle Arena
+            - generic [ref=e105]: Live
+          - button "Architecture" [ref=e106] [cursor=pointer]
+        - generic [ref=e111]:
+          - generic [ref=e112]: INTELLIGENCE
+          - button "AI Research" [ref=e113] [cursor=pointer]
+          - button "Personal Memory" [ref=e125] [cursor=pointer]
+          - button "Skill Passport" [ref=e130] [cursor=pointer]
+        - generic [ref=e135]:
+          - generic [ref=e136]: COMMUNITY
+          - button "Engineering Rooms 3 Live" [ref=e137] [cursor=pointer]:
+            - generic [ref=e143]: Engineering Rooms
+            - generic [ref=e144]: 3 Live
+          - button "Creator Studio" [ref=e145] [cursor=pointer]
+      - generic [ref=e150]:
+        - button "Settings" [ref=e151] [cursor=pointer]
+        - generic [ref=e156] [cursor=pointer]:
+          - generic [ref=e157]: GV
+          - generic [ref=e160]:
+            - generic [ref=e161]:
+              - generic [ref=e162]: Guest Viewer
+              - generic [ref=e163]: VIEWER
+            - paragraph [ref=e164]: Click to Sign In
+    - main [ref=e165]:
+      - generic [ref=e166]:
+        - generic [ref=e167]:
+          - generic [ref=e168]:
+            - generic [ref=e169]:
+              - heading "Welcome back, tanish_dev" [level=1] [ref=e170]
+              - generic [ref=e171]: Online
+            - paragraph [ref=e172]: Production Engineering Environment · Level 4 Principal Track
+          - generic [ref=e173]:
+            - generic [ref=e177]:
+              - generic [ref=e178]: 14 Days
+              - generic [ref=e179]: Streak
+            - button "Launch IDE" [ref=e180] [cursor=pointer]
+        - generic [ref=e185]:
+          - generic [ref=e186]:
+            - generic [ref=e187]: Current In-Progress Mission
+            - heading "Distributed Raft Consensus Engine" [level=2] [ref=e191]
+            - paragraph [ref=e192]: "Build a distributed replicated state machine implementing Raft consensus: leader election, log compaction, RPC heartbeats, and network partition recovery."
+            - generic [ref=e194]:
+              - generic [ref=e195]: "Progress: 65% Completed"
+              - generic [ref=e196]: "Milestone 1: Heartbeats & Randomized Election Timers"
+          - generic [ref=e199]:
+            - button "Resume Mission" [ref=e200] [cursor=pointer]
+            - button "Open in IDE" [ref=e204] [cursor=pointer]
+        - generic [ref=e205]:
+          - generic [ref=e206]:
+            - generic [ref=e207]: Active Missions
+            - generic [ref=e213]: "3"
+            - generic [ref=e214]: All stages verified
+          - generic [ref=e215]:
+            - generic [ref=e216]: Arena Challenges
+            - generic [ref=e221]: 1 / 2
+            - generic [ref=e222]: 93% pass rate
+          - generic [ref=e223]:
+            - generic [ref=e224]: Projects Monitored
+            - generic [ref=e231]: "3"
+            - generic [ref=e232]: Project Genome active
+          - generic [ref=e233]:
+            - generic [ref=e234]: Verified XP
+            - generic [ref=e239]: 1340 XP
+            - generic [ref=e240]: Verifiable Skill Passport
+        - generic [ref=e241]:
+          - generic [ref=e242]:
+            - generic [ref=e243]:
+              - heading "Recommended Engineering Deep Dives" [level=3] [ref=e244]
+              - paragraph [ref=e250]: Curated architectural breakdowns grounded with interactive runnable code and verifiable benchmarks.
+            - button "Explore All" [ref=e251] [cursor=pointer]
+          - generic [ref=e255]:
+            - generic [ref=e256] [cursor=pointer]:
+              - generic [ref=e257]:
+                - img "P41 Video" [ref=e258]
+                - generic [ref=e259]: 5:00
+                - generic [ref=e260]: Scope Guard
+              - generic [ref=e265]:
+                - generic [ref=e266]:
+                  - heading "P41 Video" [level=4] [ref=e267]
+                  - paragraph [ref=e268]: P41 Chan
+                - generic [ref=e269]:
+                  - generic [ref=e270]: System Design
+                  - generic [ref=e271]: 0 views
+            - generic [ref=e272] [cursor=pointer]:
+              - generic [ref=e273]:
+                - img "Playwright E2E Video mxa74vurazd2" [ref=e274]
+                - generic [ref=e275]: 3:00
+                - generic [ref=e276]: Scope Guard
+              - generic [ref=e281]:
+                - generic [ref=e282]:
+                  - heading "Playwright E2E Video mxa74vurazd2" [level=4] [ref=e283]
+                  - paragraph [ref=e284]: E2E Studio mxa74vurazd2
+                - generic [ref=e285]:
+                  - generic [ref=e286]: System Design
+                  - generic [ref=e287]: 0 views
+            - generic [ref=e288] [cursor=pointer]:
+              - generic [ref=e289]:
+                - img "P41 Video" [ref=e290]
+                - generic [ref=e291]: 5:00
+                - generic [ref=e292]: Scope Guard
+              - generic [ref=e297]:
+                - generic [ref=e298]:
+                  - heading "P41 Video" [level=4] [ref=e299]
+                  - paragraph [ref=e300]: P41 Chan
+                - generic [ref=e301]:
+                  - generic [ref=e302]: System Design
+                  - generic [ref=e303]: 0 views
+        - generic [ref=e304]:
+          - generic [ref=e305]:
+            - generic [ref=e306]:
+              - heading "Active Missions" [level=3] [ref=e307]
+              - button "View Catalog" [ref=e313] [cursor=pointer]
+            - generic [ref=e314]:
+              - generic [ref=e315] [cursor=pointer]:
+                - generic [ref=e316]:
+                  - generic [ref=e317]: System Design
+                  - generic [ref=e318]: Advanced
+                - heading "Distributed Raft Consensus Engine" [level=4] [ref=e319]
+                - paragraph [ref=e320]: "Milestone 1: Heartbeats & Randomized Election Timers"
+              - generic [ref=e323] [cursor=pointer]:
+                - generic [ref=e324]:
+                  - generic [ref=e325]: Database
+                  - generic [ref=e326]: Advanced
+                - heading "Log-Structured Merge (LSM) Storage Engine" [level=4] [ref=e327]
+                - paragraph [ref=e328]: "Milestone 1: MemTable Skiplist & Concurrent Write Buffer"
+              - generic [ref=e331] [cursor=pointer]:
+                - generic [ref=e332]:
+                  - generic [ref=e333]: DevOps
+                  - generic [ref=e334]: Intermediate
+                - heading "Zero-Downtime Blue/Green Kubernetes Operator" [level=4] [ref=e335]
+                - paragraph [ref=e336]: "Milestone 1: CRD & Controller Scaffolding"
+          - generic [ref=e339]:
+            - generic [ref=e340]:
+              - heading "Recent Projects (Genome)" [level=3] [ref=e341]
+              - button "Explore Genome" [ref=e348] [cursor=pointer]
+            - generic [ref=e349]:
+              - generic [ref=e350] [cursor=pointer]:
+                - generic [ref=e351]:
+                  - generic [ref=e352]: TechRoom High-Throughput Core Architecture
+                  - generic [ref=e357]: "Health: 95%"
+                - paragraph [ref=e358]: Production microservice topology with Envoy edge gateway, FastAPI async worker pool, and Redis cluster.
+                - generic [ref=e359]:
+                  - generic [ref=e360]: FastAPI
+                  - generic [ref=e361]: PostgreSQL
+                  - generic [ref=e362]: Redis
+                  - generic [ref=e363]: Celery
+                  - generic [ref=e364]: React
+                  - generic [ref=e365]: TypeScript
+              - generic [ref=e366] [cursor=pointer]:
+                - generic [ref=e367]:
+                  - generic [ref=e368]: nexus-edge-gateway
+                  - generic [ref=e373]: "Health: 92%"
+                - paragraph [ref=e374]: High-throughput reverse proxy with eBPF metrics and distributed token bucket rate limiting.
+                - generic [ref=e375]:
+                  - generic [ref=e376]: Rust
+                  - generic [ref=e377]: Tokio
+                  - generic [ref=e378]: eBPF
+                  - generic [ref=e379]: Redis
+              - generic [ref=e380] [cursor=pointer]:
+                - generic [ref=e381]:
+                  - generic [ref=e382]: stream-analytics-olap
+                  - generic [ref=e387]: "Health: 89%"
+                - paragraph [ref=e388]: Event streaming ingestion pipeline targeting ClickHouse with sub-second aggregate views.
+                - generic [ref=e389]:
+                  - generic [ref=e390]: Python
+                  - generic [ref=e391]: ClickHouse
+                  - generic [ref=e392]: FastAPI
+                  - generic [ref=e393]: Kafka
+        - generic [ref=e394]:
+          - generic [ref=e395]:
+            - heading "Engineering Activity" [level=3] [ref=e396]
+            - generic [ref=e400]:
+              - generic [ref=e403]:
+                - paragraph [ref=e404]: "Passed all verification tests for Battle Arena: Token Bucket Race Condition"
+                - text: Today at 18:42
+              - generic [ref=e407]:
+                - paragraph [ref=e408]: Completed Milestone 2 on Distributed Raft Consensus Engine
+                - text: Yesterday at 21:15
+              - generic [ref=e411]:
+                - paragraph [ref=e412]: Indexed project architecture for nexus-edge-gateway into Project Genome
+                - text: 2 days ago
+          - generic [ref=e413]:
+            - generic [ref=e414]: AI Architecture Suggestion
+            - heading "Connection Pooling Bottleneck" [level=4] [ref=e418]
+            - paragraph [ref=e419]:
+              - text: Your recent project
+              - code [ref=e420]: stream-analytics-olap
+              - text: showed an N+1 query pattern during batch ingestion. Switching to SQLAlchemy bulk insert with
+              - code [ref=e421]: executemany
+              - text: will reduce network roundtrips by ~70%.
+            - button "Review in Build Workspace" [ref=e422] [cursor=pointer]
+  - generic [ref=e424]:
+    - generic [ref=e425]:
+      - heading "Sign In to TechRoom" [level=3] [ref=e430]
+      - button [ref=e431] [cursor=pointer]
+    - generic [ref=e435]:
+      - generic [ref=e436]:
+        - text: Email
+        - textbox "you@company.dev" [ref=e441]
+      - generic [ref=e442]:
+        - text: Password
+        - textbox "••••••••" [ref=e447]
+      - button "Sign In" [ref=e448] [cursor=pointer]
+      - generic [ref=e449]:
+        - button "Create new account" [ref=e450] [cursor=pointer]
+        - button "Forgot password?" [ref=e451] [cursor=pointer]
+```

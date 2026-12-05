@@ -1,0 +1,87 @@
+{
+  "users": [
+    {
+      "id": "f71cb995-b56a-4bd5-aaca-4de88c7da7d5",
+      "username": "dev1_mxa7t3n1mmns",
+      "role": "creator",
+      "is_active": 1,
+      "email_verified": 0
+    },
+    {
+      "id": "09f043fc-7c6f-4318-bafa-2840b99018dc",
+      "username": "dev2_mxa7t3n1mmns",
+      "role": "viewer",
+      "is_active": 1,
+      "email_verified": 0
+    }
+  ],
+  "channel": {
+    "id": "016ef6e2-e61d-4709-bea4-286c3c232097",
+    "handle": "acc-mxa7t3n1mmns",
+    "title": "Accept Studio mxa7t3n1mmns",
+    "published_videos_count": 1
+  },
+  "video": {
+    "id": "e6faeac0-b6cf-4ab8-9df9-0758084bc5df",
+    "title": "Acceptance Video mxa7t3n1mmns v2",
+    "status": "ready",
+    "visibility": "public",
+    "duration_seconds": 240,
+    "tags": "raft, postgres"
+  },
+  "video_reports": [
+    {
+      "id": "37a702c5-3031-4c82-bebc-44abf409d10f",
+      "video_id": "e6faeac0-b6cf-4ab8-9df9-0758084bc5df",
+      "reason": "spam",
+      "status": "open"
+    }
+  ],
+  "comments": [
+    {
+      "id": "dfe8e3d5-7b21-466b-8116-7cea131bf149",
+      "video_id": "e6faeac0-b6cf-4ab8-9df9-0758084bc5df",
+      "is_deleted": 1
+    }
+  ],
+  "transcript_chunks_count": 3,
+  "processing_jobs": [
+    {
+      "job_type": "duplicate_scan",
+      "status": "completed",
+      "attempts": 1
+    },
+    {
+      "job_type": "transcode",
+      "status": "completed",
+      "attempts": 1
+    },
+    {
+      "job_type": "whisper_transcript",
+      "status": "completed",
+      "attempts": 1
+    },
+    {
+      "job_type": "chapters_summary",
+      "status": "completed",
+      "attempts": 1
+    },
+    {
+      "job_type": "rag_index",
+      "status": "completed",
+      "attempts": 1
+    }
+  ],
+  "audit_actions": [
+    "video.updated",
+    "video.upload_session_created",
+    "channel.created",
+    "user.login",
+    "user.registered",
+    "user.login",
+    "user.logout",
+    "user.profile_updated",
+    "user.login",
+    "user.registered"
+  ]
+}

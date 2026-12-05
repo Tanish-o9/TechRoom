@@ -1,0 +1,18 @@
+{
+  "run_tag": "mxa7t3n1mmns",
+  "timestamp": "2026-12-05T09:33:24.013Z",
+  "checks": {
+    "test_a_signup_profile": "PASS",
+    "test_b_logout_revocation": "PASS",
+    "test_c_creator_upload_publish": "PASS",
+    "test_d_viewer_explore_watch": "PASS",
+    "test_e_social_delete_report": "PASS",
+    "test_fgh_local_rag": "PARTIALLY_PASS (deterministic fallback; live OpenAI/Qdrant blocked locally)",
+    "rooms_ui": "PASS",
+    "sandbox_local_ast": "PASS",
+    "video_id": "e6faeac0-b6cf-4ab8-9df9-0758084bc5df",
+    "channel_id": "016ef6e2-e61d-4709-bea4-286c3c232097",
+    "dev1_username": "dev1_mxa7t3n1mmns",
+    "dev2_username": "dev2_mxa7t3n1mmns"
+  }
+}
