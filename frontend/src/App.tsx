@@ -317,7 +317,23 @@ export default function App() {
             setChannelWizardOpen(true);
           }
         }}
-        onLogout={() => {
+        onLogout={async () => {
+          const access = localStorage.getItem("techroom_token");
+          const refresh = localStorage.getItem("techroom_refresh");
+          if (access) {
+            try {
+              await fetch("/api/v1/auth/logout", {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  Authorization: `Bearer ${access}`,
+                },
+                body: JSON.stringify({ refresh_token: refresh }),
+              });
+            } catch {
+              // clear local session regardless
+            }
+          }
           localStorage.removeItem("techroom_token");
           localStorage.removeItem("techroom_refresh");
           setUserSession(null);
@@ -391,6 +407,7 @@ export default function App() {
               onToggleSave={handleToggleSave}
               isSubscribed={subscribedChannels.has(activeVideo.channel_handle || "")}
               onToggleSubscribe={handleToggleSubscribe}
+              userSession={userSession}
             />
           )}
 

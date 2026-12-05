@@ -12,8 +12,10 @@ import {
   ShieldCheck,
   Terminal,
   Check,
+  Trash2,
+  Flag,
 } from "lucide-react";
-import { Video, SummaryData, AskResponse, Comment, AppView } from "../types";
+import { Video, SummaryData, AskResponse, Comment, AppView, UserSession } from "../types";
 
 interface WatchViewProps {
   video: Video;
@@ -31,6 +33,7 @@ interface WatchViewProps {
   onToggleSave: (videoId: string) => void;
   isSubscribed: boolean;
   onToggleSubscribe: (handle: string) => void;
+  userSession?: UserSession | null;
 }
 
 export const WatchView: React.FC<WatchViewProps> = ({
@@ -49,6 +52,7 @@ export const WatchView: React.FC<WatchViewProps> = ({
   onToggleSave,
   isSubscribed,
   onToggleSubscribe,
+  userSession,
 }) => {
   const [mode, setMode] = useState<"watch" | "learn" | "build_along">("watch");
   const [activeTab, setActiveTab] = useState<"ai_tutor" | "chapters" | "comments">("ai_tutor");
@@ -172,14 +176,21 @@ export const WatchView: React.FC<WatchViewProps> = ({
       .catch(() => { });
   }, [video.id]);
 
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportReason, setReportReason] = useState("spam");
+  const [reportDescription, setReportDescription] = useState("");
+  const [reportFeedback, setReportFeedback] = useState("");
+
   const handleAddComment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newComment.trim()) return;
     const text = newComment;
     setNewComment("");
+    const tempId = `c_${Date.now()}`;
     const newEntry: Comment = {
-      id: `c_${Date.now()}`,
-      username: "tanish_dev",
+      id: tempId,
+      user_id: userSession?.user_id,
+      username: userSession?.username || "tanish_dev",
       content: text,
       timestamp_seconds: currentTime > 0 ? Math.floor(currentTime) : undefined,
       created_at: "Just now",
@@ -187,16 +198,72 @@ export const WatchView: React.FC<WatchViewProps> = ({
     setComments((prev) => [newEntry, ...prev]);
 
     try {
-      await fetch(`/api/v1/videos/${video.id}/comments`, {
+      const token = localStorage.getItem("techroom_token");
+      const res = await fetch(`/api/v1/videos/${video.id}/comments`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({
           content: text,
           timestamp_seconds: currentTime > 0 ? Math.floor(currentTime) : undefined,
         }),
       });
+      if (res.ok) {
+        const saved: Comment = await res.json();
+        setComments((prev) => prev.map((c) => (c.id === tempId ? saved : c)));
+      }
     } catch {
       // offline fallback
+    }
+  };
+
+  const handleDeleteComment = async (commentId: string) => {
+    const token = localStorage.getItem("techroom_token");
+    if (!token) return;
+    try {
+      const res = await fetch(`/api/v1/comments/${commentId}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        setComments((prev) => prev.filter((c) => c.id !== commentId));
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleReportSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const token = localStorage.getItem("techroom_token");
+    if (!token) {
+      setReportFeedback("Please sign in to report a video.");
+      return;
+    }
+    try {
+      const res = await fetch(`/api/v1/videos/${video.id}/report`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          reason: reportReason,
+          description: reportDescription.trim() || undefined,
+        }),
+      });
+      if (res.status === 201) {
+        setReportFeedback("Report submitted. Thank you.");
+        setReportDescription("");
+      } else if (res.status === 409) {
+        setReportFeedback("You have already reported this video.");
+      } else {
+        setReportFeedback("Could not submit report.");
+      }
+    } catch {
+      setReportFeedback("Network error submitting report.");
     }
   };
 
@@ -368,8 +435,62 @@ export const WatchView: React.FC<WatchViewProps> = ({
                 <Bookmark className="w-3.5 h-3.5" />
                 <span>{isSaved ? "Saved" : "Save"}</span>
               </button>
+
+              <button
+                onClick={() => {
+                  setReportOpen((v) => !v);
+                  setReportFeedback("");
+                }}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#141722] hover:bg-[#1a1f2e] text-zinc-300 border border-[#222738] text-xs font-medium transition"
+              >
+                <Flag className="w-3.5 h-3.5" />
+                <span>Report</span>
+              </button>
             </div>
           </div>
+
+          {reportOpen && (
+            <form
+              onSubmit={handleReportSubmit}
+              className="p-4 rounded-xl bg-[#10121a] border border-[#252b3d] space-y-3 text-xs"
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-zinc-200">Report Video</span>
+                <button type="button" onClick={() => setReportOpen(false)} className="text-zinc-500 hover:text-white">
+                  Close
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2 items-center">
+                <select
+                  aria-label="Report reason"
+                  value={reportReason}
+                  onChange={(e) => setReportReason(e.target.value)}
+                  className="bg-[#141722] border border-[#222738] rounded-lg px-3 py-1.5 text-zinc-200"
+                >
+                  <option value="spam">Spam</option>
+                  <option value="off_topic">Off Topic</option>
+                  <option value="misleading">Misleading</option>
+                  <option value="copyright">Copyright</option>
+                  <option value="harassment">Harassment</option>
+                  <option value="security_risk">Security Risk</option>
+                </select>
+                <input
+                  type="text"
+                  value={reportDescription}
+                  onChange={(e) => setReportDescription(e.target.value)}
+                  placeholder="Optional details..."
+                  className="flex-1 min-w-[180px] bg-[#141722] border border-[#222738] rounded-lg px-3 py-1.5 text-zinc-200"
+                />
+                <button
+                  type="submit"
+                  className="px-3.5 py-1.5 rounded-lg bg-red-600/80 hover:bg-red-600 text-white font-semibold"
+                >
+                  Submit Report
+                </button>
+              </div>
+              {reportFeedback && <p className="text-emerald-400">{reportFeedback}</p>}
+            </form>
+          )}
 
           {/* Description & AI TL;DR */}
           <div className="p-4 rounded-xl bg-[#10121a] border border-[#1e2332] space-y-3 text-xs">
@@ -584,6 +705,17 @@ export const WatchView: React.FC<WatchViewProps> = ({
                             className="text-[10px] font-mono text-blue-400 hover:underline"
                           >
                             ⏱ {formatDuration(cm.timestamp_seconds)}
+                          </button>
+                        )}
+                        {userSession && (cm.user_id === userSession.user_id || cm.username === userSession.username || userSession.role === "admin") && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteComment(cm.id)}
+                            aria-label="Delete comment"
+                            className="text-[10px] text-zinc-500 hover:text-red-400 inline-flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Delete</span>
                           </button>
                         )}
                       </div>

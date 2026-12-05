@@ -45,6 +45,7 @@ export interface AskResponse {
 
 export interface Comment {
   id: string;
+  user_id?: string;
   username: string;
   content: string;
   timestamp_seconds?: number;

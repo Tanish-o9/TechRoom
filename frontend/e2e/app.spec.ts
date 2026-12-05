@@ -86,9 +86,20 @@ test.describe('TechRoom Browser E2E', () => {
     }
     await expect(page.locator('body')).toContainText(`Playwright E2E Video ${tag}`);
 
-    // Open video details in WatchView
+    // Open video details in WatchView, post & delete comment, and submit report
     await page.getByText(`Playwright E2E Video ${tag}`).first().click();
     await expect(page.locator('body')).toContainText(`Playwright E2E Video ${tag}`);
+
+    await page.getByRole('button', { name: /^Report$/i }).click();
+    await page.getByRole('button', { name: /Submit Report/i }).click();
+    await expect(page.locator('body')).toContainText(/Report submitted/i);
+
+    await page.getByRole('button', { name: /Comments/i }).click();
+    await page.getByPlaceholder(/Add a developer comment/i).fill(`E2E comment ${tag}`);
+    await page.getByRole('button', { name: /^Comment$/i }).click();
+    await expect(page.locator('body')).toContainText(`E2E comment ${tag}`);
+    await page.getByRole('button', { name: /Delete comment/i }).first().click();
+    await expect(page.locator('body')).not.toContainText(`E2E comment ${tag}`);
 
     // 5. Engineering Rooms: create public & private rooms and verify private authorization
     const pubRoom = await request.post(`${API_BASE}/api/v1/engineering/rooms`, {
@@ -117,6 +128,17 @@ test.describe('TechRoom Browser E2E', () => {
       headers: { Authorization: `Bearer ${outTok}` },
     });
     expect(deniedTicket.status()).toBe(403);
+
+    // 6. Logout revokes active token on server
+    const logoutBtn = page.getByRole('button', { name: /log out|sign out/i }).first();
+    if (await logoutBtn.isVisible()) {
+      await logoutBtn.click();
+      await page.waitForTimeout(300);
+      const meAfter = await request.get(`${API_BASE}/api/v1/auth/me`, {
+        headers: { Authorization: `Bearer ${tokens.access_token}` },
+      });
+      expect(meAfter.status()).toBe(401);
+    }
 
     expect(pageErrors).toEqual([]);
   });
