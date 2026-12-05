@@ -96,16 +96,19 @@ def process_video_pipeline_task(self, video_id: str):
 
     from sqlalchemy import select
 
+    from app.core.config import settings
     from app.core.database import AsyncSessionLocal
     from app.models.ai import TranscriptChunk
     from app.models.video import Video
     from app.services.rag_pipeline import (
         claim_ai_processing_job,
+        extract_audio_from_media_url,
         generate_embeddings_batch,
         normalize_and_chunk_transcript,
         qdrant_rag_client,
         transcribe_audio_with_whisper,
     )
+    from app.services.video_provider import get_video_provider
 
     async def _run():
         async with AsyncSessionLocal() as db:
@@ -116,8 +119,12 @@ def process_video_pipeline_task(self, video_id: str):
             if state != "claimed":
                 return {"status": state, "deduplicated": True}
             try:
+                audio_bytes = None
+                if settings.OPENAI_API_KEY and video.provider_video_id:
+                    media_url = get_video_provider().get_playback_url(video.provider_video_id)
+                    audio_bytes = await extract_audio_from_media_url(media_url)
                 raw_segments = await transcribe_audio_with_whisper(
-                    audio_bytes=None,
+                    audio_bytes=audio_bytes,
                     fallback_title=video.title,
                     fallback_description=video.description or "",
                 )

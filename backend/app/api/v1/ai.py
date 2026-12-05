@@ -17,12 +17,14 @@ from app.services.rag_pipeline import (
     _deterministic_embedding,
     claim_ai_processing_job,
     cosine_similarity,
+    extract_audio_from_media_url,
     generate_embeddings_batch,
     normalize_and_chunk_transcript,
     qdrant_rag_client,
     transcribe_audio_with_whisper,
 )
 from app.services.scope_guard import evaluate_scope
+from app.services.video_provider import get_video_provider
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/ai", tags=["AI"])
@@ -106,9 +108,14 @@ async def process_video_ai_assets(
                 )
             )
 
-        # 2. Whisper transcription / dynamic transcript chunking (replace stale chunks for safe recovery)
+        # 2. Audio extraction (when ffmpeg + OpenAI key available) -> Whisper -> dynamic chunking
+        audio_bytes = None
+        if settings.OPENAI_API_KEY and video.provider_video_id:
+            media_url = get_video_provider().get_playback_url(video.provider_video_id)
+            audio_bytes = await extract_audio_from_media_url(media_url)
+
         raw_segments = await transcribe_audio_with_whisper(
-            audio_bytes=None,
+            audio_bytes=audio_bytes,
             fallback_title=video.title,
             fallback_description=video.description or "",
         )

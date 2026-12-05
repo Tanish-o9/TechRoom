@@ -2,8 +2,10 @@ import asyncio
 import hashlib
 import logging
 import math
+import shutil
 import uuid
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy import select, update
@@ -40,6 +42,73 @@ def _deterministic_embedding(text: str, dim: int = EMBEDDING_DIM) -> list[float]
         vec[idx] += sign
     norm = math.sqrt(sum(v * v for v in vec)) or 1.0
     return [v / norm for v in vec]
+
+
+MAX_WHISPER_AUDIO_BYTES = 24 * 1024 * 1024  # Stay under Whisper 25 MB upload limit
+
+
+async def extract_audio_from_media_url(media_url: str | None, max_duration_seconds: int = 600) -> bytes | None:
+    """
+    Extract mono 16kHz MP3 audio from a video/HLS URL via ffmpeg for Whisper transcription.
+    Returns None if ffmpeg is unavailable, URL is invalid/empty, or extraction fails in non-strict mode.
+    """
+    if not media_url:
+        return None
+    parsed = urlparse(media_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        logger.warning("Rejected unsafe media URL for audio extraction: %s", media_url[:80])
+        return None
+    if parsed.hostname in {"169.254.169.254", "metadata.google.internal"}:
+        logger.warning("Blocked metadata IP/host in media URL")
+        return None
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        logger.info("ffmpeg not installed; skipping audio extraction")
+        return None
+
+    cmd = [
+        ffmpeg_bin,
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-t",
+        str(max_duration_seconds),
+        "-i",
+        media_url,
+        "-vn",
+        "-acodec",
+        "libmp3lame",
+        "-ar",
+        "16000",
+        "-ac",
+        "1",
+        "-f",
+        "mp3",
+        "pipe:1",
+    ]
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout_data, stderr_data = await asyncio.wait_for(proc.communicate(), timeout=60.0)
+        if proc.returncode != 0 or not stdout_data:
+            logger.warning("ffmpeg exited with code %s: %s", proc.returncode, (stderr_data or b"").decode("utf-8", errors="ignore")[:200])
+            return None
+        return stdout_data[:MAX_WHISPER_AUDIO_BYTES]
+    except TimeoutError:
+        logger.warning("ffmpeg audio extraction timed out for %s", media_url[:80])
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        return None
+    except Exception as exc:
+        logger.warning("ffmpeg audio extraction error: %s", exc)
+        return None
 
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:

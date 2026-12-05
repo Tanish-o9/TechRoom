@@ -18,6 +18,7 @@ from app.services.rag_pipeline import (
     QdrantRAGClient,
     claim_ai_processing_job,
     deterministic_point_id,
+    extract_audio_from_media_url,
     generate_embeddings_batch,
     normalize_and_chunk_transcript,
     transcribe_audio_with_whisper,
@@ -214,3 +215,24 @@ def test_phase4_1_ai_job_concurrency_and_rag_pipeline(monkeypatch):
     with patch.object(httpx.AsyncClient, "post", new=AsyncMock(return_value=cf_up_resp)):
         up_data = asyncio.run(cf.generate_direct_upload_url("vid_local"))
         assert up_data["provider_video_id"] == "uid_xyz"
+
+
+def test_phase4_1_audio_extraction_guard_and_ffmpeg():
+    # Unsafe/SSRF URLs rejected
+    assert asyncio.run(extract_audio_from_media_url("file:///etc/passwd")) is None
+    assert asyncio.run(extract_audio_from_media_url("http://169.254.169.254/latest/meta-data")) is None
+
+    # Missing ffmpeg returns None gracefully
+    with patch("app.services.rag_pipeline.shutil.which", return_value=None):
+        assert asyncio.run(extract_audio_from_media_url("https://example.com/video.mp4")) is None
+
+    # Successful ffmpeg subprocess returns extracted MP3 bytes
+    fake_proc = MagicMock()
+    fake_proc.returncode = 0
+    fake_proc.communicate = AsyncMock(return_value=(b"ID3_MP3_BYTES", b""))
+    with patch("app.services.rag_pipeline.shutil.which", return_value="ffmpeg"), patch(
+        "app.services.rag_pipeline.asyncio.create_subprocess_exec",
+        new=AsyncMock(return_value=fake_proc),
+    ):
+        extracted = asyncio.run(extract_audio_from_media_url("https://example.com/video.mp4"))
+        assert extracted == b"ID3_MP3_BYTES"
