@@ -59,6 +59,13 @@ def execute_python_isolated(code: str, timeout_seconds: int = 4) -> dict:
     if violation:
         return {"success": False, "stdout": violation, "execution_time_ms": 0}
 
+    if settings.SANDBOX_MODE == "disabled":
+        return {
+            "success": False,
+            "stdout": "Public code sandbox is disabled because gVisor runtime isolation is unavailable.",
+            "execution_time_ms": 0,
+        }
+
     start = time.perf_counter()
 
     if settings.SANDBOX_MODE == "service":

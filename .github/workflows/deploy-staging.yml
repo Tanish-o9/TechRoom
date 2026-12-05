@@ -1,0 +1,83 @@
+name: Deploy TechRoom Staging (AWS OIDC)
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: "Optional commit SHA on main to deploy or roll back to (defaults to current ref)"
+        required: false
+        default: ""
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: techroom-aws-staging-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy-staging:
+    runs-on: ubuntu-latest
+    environment: staging
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate required AWS OIDC configuration
+        run: |
+          if [ -z "${{ vars.AWS_STAGING_DEPLOY_ROLE_ARN }}" ] || [ -z "${{ vars.AWS_STAGING_INSTANCE_ID }}" ]; then
+            echo "Missing repository variables AWS_STAGING_DEPLOY_ROLE_ARN or AWS_STAGING_INSTANCE_ID." >&2
+            exit 1
+          fi
+
+      - name: Verify commit SHA format and CI status
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TARGET_COMMIT="${{ inputs.commit_sha }}"
+          if [ -z "${TARGET_COMMIT}" ]; then
+            TARGET_COMMIT="${{ github.sha }}"
+          fi
+          if [[ ! "${TARGET_COMMIT}" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+            echo "Invalid commit_sha format: ${TARGET_COMMIT}" >&2
+            exit 1
+          fi
+          echo "target_commit=${TARGET_COMMIT}" >> "${GITHUB_ENV}"
+          CI_CONCLUSION=$(gh api "repos/${{ github.repository }}/commits/${TARGET_COMMIT}/check-runs" \
+            --jq '[.check_runs[] | select(.name == "backend-checks" or .name == "frontend-checks")] | map(.conclusion == "success") | all')
+          if [ "${CI_CONCLUSION}" != "true" ]; then
+            echo "Required CI checks (backend-checks, frontend-checks) have not succeeded on ${TARGET_COMMIT}." >&2
+            exit 1
+          fi
+
+      - name: Assume AWS Staging Deploy Role via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_STAGING_DEPLOY_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Trigger staging deployment via AWS SSM
+        id: ssm
+        run: |
+          CMD_ID=$(aws ssm send-command \
+            --instance-ids "${{ vars.AWS_STAGING_INSTANCE_ID }}" \
+            --document-name "AWS-RunShellScript" \
+            --comment "TechRoom staging deploy ${target_commit}" \
+            --parameters "commands=[\"sudo -n EXPECTED_COMMIT=${target_commit} bash /opt/techroom/app/scripts/aws/deploy_staging.sh\"]" \
+            --query "Command.CommandId" \
+            --output text)
+          echo "command_id=${CMD_ID}" >> "${GITHUB_OUTPUT}"
+          aws ssm wait command-executed \
+            --command-id "${CMD_ID}" \
+            --instance-id "${{ vars.AWS_STAGING_INSTANCE_ID }}"
+
+      - name: Fetch SSM deployment logs
+        if: always() && steps.ssm.outputs.command_id != ''
+        run: |
+          aws ssm get-command-invocation \
+            --command-id "${{ steps.ssm.outputs.command_id }}" \
+            --instance-id "${{ vars.AWS_STAGING_INSTANCE_ID }}" \
+            --query "{Status:Status,ResponseCode:ResponseCode,Stdout:StandardOutputContent,Stderr:StandardErrorContent}" \
+            --output yaml

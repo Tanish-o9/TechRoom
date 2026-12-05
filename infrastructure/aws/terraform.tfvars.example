@@ -1,0 +1,9 @@
+aws_region            = "ap-south-1"
+environment           = "staging"
+instance_type         = "m6i.xlarge"
+ebs_volume_size_gb    = 120
+backup_retention_days = 30
+log_retention_days    = 14
+secret_name           = "techroom/staging/env"
+enable_github_oidc    = false
+github_repo           = "Tanish-o9/TechRoom"

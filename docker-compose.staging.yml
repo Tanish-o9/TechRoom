@@ -1,6 +1,20 @@
 # Dedicated staging overlay separating staging from dev and production.
 # Usage: docker compose -f docker-compose.prod.yml -f docker-compose.staging.yml up -d --build
 services:
+  qdrant:
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:6333/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  sandbox-runner:
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health', timeout=2)\" || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   api:
     environment:
       - ENVIRONMENT=staging
@@ -8,6 +22,21 @@ services:
       - ALLOWED_ORIGINS=https://${TECHROOM_DOMAIN:?TECHROOM_DOMAIN required}
       - QDRANT_URL=${QDRANT_URL:-http://qdrant:6333}
       - QDRANT_API_KEY=${QDRANT_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      sandbox-runner:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/v1/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
 
   worker:
     environment:
@@ -15,3 +44,28 @@ services:
       - ALLOW_DEV_IN_MEMORY_FALLBACK=false
       - QDRANT_URL=${QDRANT_URL:-http://qdrant:6333}
       - QDRANT_API_KEY=${QDRANT_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.worker.celery_app inspect ping -d celery@$$HOSTNAME --timeout 5 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  caddy:
+    environment:
+      - CADDY_ACME_CA=${CADDY_ACME_CA:-https://acme-v02.api.letsencrypt.org/directory}
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "caddy validate --config /etc/caddy/Caddyfile || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

@@ -1,11 +1,24 @@
+{
+    acme_ca {$CADDY_ACME_CA:https://acme-v02.api.letsencrypt.org/directory}
+}
+
 {$TECHROOM_DOMAIN:localhost} {
     encode gzip zstd
+
+    log {
+        output stdout
+        format json
+    }
 
     header {
         Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
         X-Content-Type-Options "nosniff"
         X-Frame-Options "DENY"
         Referrer-Policy "strict-origin-when-cross-origin"
+    }
+
+    request_body {
+        max_size 100MB
     }
 
     handle /api/* {
