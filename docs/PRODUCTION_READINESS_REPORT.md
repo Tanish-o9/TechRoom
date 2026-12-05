@@ -13,6 +13,7 @@
   - [Run 46705190601](https://github.com/Tanish-o9/TechRoom/actions/runs/46705190601): PostgreSQL 16 + Redis 7 + Qdrant + Alembic `0000→0003` + multi-worker FastAPI + Celery + live Qdrant RAG + 4-worker load benchmark (`success`).
   - [Run 46705190875](https://github.com/Tanish-o9/TechRoom/actions/runs/46705190875): 2 API workers, Redis Pub/Sub fanout, single-use WS tickets, revoked member rejection, Docker `sandbox-runner` (`0` leaked containers, `success`).
   - [Run 46705190855](https://github.com/Tanish-o9/TechRoom/actions/runs/46705190855): Ruff + 42 pytest + frontend build + Playwright E2E (`success`).
+  - Phase 4.3 (`d637b19`) runs [47506628398](https://github.com/Tanish-o9/TechRoom/actions/runs/47506628398), [47506628342](https://github.com/Tanish-o9/TechRoom/actions/runs/47506628342), and [47506628305](https://github.com/Tanish-o9/TechRoom/actions/runs/47506628305): all `success` (full-schema PG16 backup/restore + restored API smoke, Caddyfile validation, atomic AI concurrency + failed retry, 25–200 + sustained load).
 - **Hardening Overlay**: [docker-compose.gvisor.yml](file:///c:/Users/tanis/Projects/TechRoom/docker-compose.gvisor.yml) (`runsc`) ready for `sandbox-runner`.
 
 ### Remaining Production Blockers
