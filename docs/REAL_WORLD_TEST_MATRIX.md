@@ -9,4 +9,5 @@
 | **AI Transcription & Video RAG (Tests F, G, H)** | PASS (WatchView summary/AI tab) | PASS (Local deterministic fallback + `403` private) | PASS (`transcript_chunks`, `video_processing_jobs`) | **PARTIAL**: Live Qdrant PASS in CI `46705190601`; Live OpenAI Whisper/Embeddings & Gemini **BLOCKED** (API keys unset) | **PARTIALLY PASS** |
 | **Engineering Rooms & Multi-Worker Pub/Sub** | PASS (`06_engineering_rooms.png`) | PASS (private `403`, revocation, role escalation `403`) | PASS (`engineering_rooms`, `engineering_room_members`) | PASS (Live Redis 7 Pub/Sub in CI Run `46705190875`; WebRTC media **NOT IMPLEMENTED**) | **PASS (WS/AuthZ)** |
 | **Developer Code Sandbox** | NOT TESTED in browser | PASS (`42`, RCE `import os` blocked) | N/A | PASS (Live Docker `sandbox-runner` in CI Run `46705190875`; local Docker Desktop off) | **PASS** |
+| **Production Infra (PG16 Backup/Restore, Caddy, 200-User Load)** | — | — | PASS (`Alembic 0000→0003` in CI `46705190601`) | Added to CI (`3365444`); `3365444` run pending UI check (GitHub API `403` rate limit) | **PARTIALLY PASS** |
 | **AI Quiz Generation & Personalized Recommendations** | — | — | — | — | **NOT IMPLEMENTED** |
