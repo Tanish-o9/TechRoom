@@ -1,0 +1,13 @@
+# Production hardening overlay for TechRoom sandbox-runner using gVisor (runsc).
+# Usage: docker compose -f docker-compose.prod.yml -f docker-compose.gvisor.yml up -d
+services:
+  sandbox-runner:
+    environment:
+      - SANDBOX_DOCKER_RUNTIME=runsc
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m

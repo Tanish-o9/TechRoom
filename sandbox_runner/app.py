@@ -13,6 +13,7 @@ app = FastAPI(title="TechRoom Isolated Sandbox Runner", docs_url=None, redoc_url
 
 SANDBOX_INTERNAL_TOKEN = os.environ.get("SANDBOX_INTERNAL_TOKEN", "")
 SANDBOX_DOCKER_IMAGE = os.environ.get("SANDBOX_DOCKER_IMAGE", "python:3.13-slim")
+SANDBOX_DOCKER_RUNTIME = os.environ.get("SANDBOX_DOCKER_RUNTIME", "")  # e.g. "runsc" for gVisor
 ALLOWED_SANDBOX_IMAGES = {"python:3.13-slim", "python:3.12-slim"}
 MAX_OUTPUT_BYTES = 16_384
 MAX_CONCURRENT_EXECUTIONS = 4
@@ -57,6 +58,7 @@ def _run_bounded_docker(code: str, timeout_seconds: int) -> dict:
         "--ulimit", "fsize=1048576:1048576",
         "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges:true",
+        *(["--runtime", SANDBOX_DOCKER_RUNTIME] if SANDBOX_DOCKER_RUNTIME else []),
         SANDBOX_DOCKER_IMAGE,
         "python", "-",
     ]

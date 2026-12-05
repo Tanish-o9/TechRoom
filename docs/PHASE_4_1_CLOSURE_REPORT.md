@@ -22,6 +22,9 @@
 ## 2. Changes Made in Closure Sprint
 - Added [scripts/live_ci_validate.py](file:///c:/Users/tanis/Projects/TechRoom/scripts/live_ci_validate.py): validates cross-worker Redis JWT logout revocation (`W1 -> W2` 401), refresh rotation, comment deletion & video reporting on PostgreSQL 16, live Qdrant `techroom_transcripts` point count/dedup/filtered RAG/soft-delete cleanup, and secret-gated external provider checks (explicitly marking missing secrets `BLOCKED`).
 - Added [.github/workflows/phase-4-1-live-validation.yml](file:///c:/Users/tanis/Projects/TechRoom/.github/workflows/phase-4-1-live-validation.yml): provisions PostgreSQL 16, Redis 7, and Qdrant service containers, runs Alembic `0000 -> 0003`, starts 2 API workers (`:8001`, `:8002`), 4-worker benchmark API (`:8000`), and Celery worker, and runs `live_ci_validate.py` + `performance/load_test.py`.
+- Wired `ffmpeg` audio extraction (`extract_audio_from_media_url`) to Whisper in [rag_pipeline.py](file:///c:/Users/tanis/Projects/TechRoom/backend/app/services/rag_pipeline.py), [ai.py](file:///c:/Users/tanis/Projects/TechRoom/backend/app/api/v1/ai.py), and [worker.py](file:///c:/Users/tanis/Projects/TechRoom/backend/app/worker.py) (commit `512af8d`).
+- Wired Frontend UI for server-side Logout token revocation ([App.tsx](file:///c:/Users/tanis/Projects/TechRoom/frontend/src/App.tsx)), Comment Deletion & Video Reporting ([WatchView.tsx](file:///c:/Users/tanis/Projects/TechRoom/frontend/src/views/WatchView.tsx)), and updated Playwright E2E ([app.spec.ts](file:///c:/Users/tanis/Projects/TechRoom/frontend/e2e/app.spec.ts)) (commit `01264be`).
+- Added [docker-compose.gvisor.yml](file:///c:/Users/tanis/Projects/TechRoom/docker-compose.gvisor.yml) and `SANDBOX_DOCKER_RUNTIME` (`runsc`) support in [sandbox_runner/app.py](file:///c:/Users/tanis/Projects/TechRoom/sandbox_runner/app.py).
 
 ---
 
