@@ -12,7 +12,7 @@ from app.core.rate_limit import rate_limit
 from app.models.ai import ScopeCheck, TranscriptChunk, VideoChapter, VideoSummary
 from app.models.outbox import OutboxEvent, ProviderEvent
 from app.models.social import Comment, SavedVideo, VideoReaction, VideoReport, WatchHistory
-from app.models.user import AuditLog, User
+from app.models.user import AuditLog, User, UserProfile
 from app.models.video import (
     Channel,
     ChannelMember,
@@ -757,6 +757,96 @@ async def list_trending_videos(db: AsyncSession = Depends(get_db)):
         )
         for v, c in results
     ]
+
+
+@router.get("/recommendations", response_model=list[VideoResponse])
+async def list_recommended_videos(
+    db: AsyncSession = Depends(get_db),
+    current_user: User | None = Depends(get_optional_current_user),
+):
+    """Return personalized video recommendations using user expertise, likes, and watch history."""
+    query = (
+        select(Video, Channel)
+        .join(Channel, Video.channel_id == Channel.id)
+        .where(Video.visibility == "public", Video.status == "ready", Video.is_deleted == False)  # noqa: E712
+        .order_by(Video.views_count.desc())
+        .limit(50)
+    )
+    candidates = (await db.execute(query)).all()
+    if not candidates:
+        return []
+
+    affinity_terms: set[str] = set()
+    watched_ids: set[str] = set()
+
+    if current_user:
+        profile = (
+            await db.execute(select(UserProfile).where(UserProfile.user_id == current_user.id))
+        ).scalar_one_or_none()
+        if profile and profile.expertise:
+            affinity_terms.update(str(t).strip().lower() for t in profile.expertise if str(t).strip())
+
+        liked_rows = (
+            await db.execute(
+                select(Video.category, Video.tags)
+                .join(VideoReaction, VideoReaction.video_id == Video.id)
+                .where(VideoReaction.user_id == current_user.id)
+            )
+        ).all()
+        for cat, tags in liked_rows:
+            if cat:
+                affinity_terms.add(cat.strip().lower())
+            for t in tags or []:
+                affinity_terms.add(str(t).strip().lower())
+
+        watched_rows = (
+            await db.execute(
+                select(Video.id, Video.category, Video.tags)
+                .join(WatchHistory, WatchHistory.video_id == Video.id)
+                .where(WatchHistory.user_id == current_user.id)
+            )
+        ).all()
+        for vid_id, cat, tags in watched_rows:
+            watched_ids.add(vid_id)
+            if cat:
+                affinity_terms.add(cat.strip().lower())
+            for t in tags or []:
+                affinity_terms.add(str(t).strip().lower())
+
+    def _score(video: Video) -> float:
+        score = min(video.views_count, 1000) / 1000.0
+        if affinity_terms:
+            if video.category and video.category.strip().lower() in affinity_terms:
+                score += 5.0
+            video_tags = {str(t).strip().lower() for t in (video.tags or [])}
+            score += 2.0 * len(video_tags & affinity_terms)
+        if video.id in watched_ids:
+            score -= 3.0
+        return score
+
+    ranked = sorted(candidates, key=lambda pair: _score(pair[0]), reverse=True)[:12]
+    provider = get_video_provider()
+    return [
+        VideoResponse(
+            id=v.id,
+            channel_id=v.channel_id,
+            title=v.title,
+            description=v.description,
+            visibility=v.visibility,
+            status=v.status,
+            duration_seconds=v.duration_seconds,
+            playback_url=provider.get_playback_url(v.provider_video_id) if v.provider_video_id else None,
+            thumbnail_url=v.thumbnail_url,
+            views_count=v.views_count,
+            category=v.category,
+            tags=v.tags,
+            channel_title=c.title,
+            channel_handle=c.handle,
+            channel_avatar=c.avatar_url,
+        )
+        for v, c in ranked
+    ]
+
 
 @router.get("/saved", response_model=list[VideoResponse])
 async def list_saved_videos(

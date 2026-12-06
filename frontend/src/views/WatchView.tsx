@@ -55,7 +55,16 @@ export const WatchView: React.FC<WatchViewProps> = ({
   userSession,
 }) => {
   const [mode, setMode] = useState<"watch" | "learn" | "build_along">("watch");
-  const [activeTab, setActiveTab] = useState<"ai_tutor" | "chapters" | "comments">("ai_tutor");
+  const [activeTab, setActiveTab] = useState<"ai_tutor" | "chapters" | "quiz" | "comments">("ai_tutor");
+  const [quizQuestions, setQuizQuestions] = useState<Array<{
+    question: string;
+    options: string[];
+    correct_index: number;
+    explanation: string;
+    timestamp_seconds: number;
+  }>>([]);
+  const [quizLoading, setQuizLoading] = useState(false);
+  const [quizAnswers, setQuizAnswers] = useState<Record<number, number>>({});
   const [question, setQuestion] = useState("");
   const [chatHistory, setChatHistory] = useState<Array<{ q: string; a: AskResponse }>>([]);
   const [asking, setAsking] = useState(false);
@@ -98,6 +107,28 @@ export const WatchView: React.FC<WatchViewProps> = ({
     if (videoRef.current) {
       videoRef.current.currentTime = secs;
       videoRef.current.play().catch(() => { });
+    }
+  };
+
+  const handleGenerateQuiz = async () => {
+    setActiveTab("quiz");
+    if (quizQuestions.length > 0 || quizLoading) return;
+    setQuizLoading(true);
+    try {
+      const headers: Record<string, string> = {};
+      const token = localStorage.getItem("techroom_token");
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      const res = await fetch(`/api/v1/ai/quiz/${video.id}`, { method: "POST", headers });
+      if (res.ok) {
+        const data = await res.json();
+        setQuizQuestions(Array.isArray(data.questions) ? data.questions : []);
+      }
+    } catch {
+      // keep empty state on network failure
+    } finally {
+      setQuizLoading(false);
     }
   };
 
@@ -577,6 +608,16 @@ export const WatchView: React.FC<WatchViewProps> = ({
               <span>Interactive Chapters</span>
             </button>
             <button
+              onClick={handleGenerateQuiz}
+              className={`flex items-center gap-2 px-4 py-2 text-xs font-semibold border-b-2 transition ${activeTab === "quiz"
+                ? "border-blue-500 text-blue-400"
+                : "border-transparent text-zinc-400 hover:text-zinc-200"
+                }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>AI Quiz</span>
+            </button>
+            <button
               onClick={() => setActiveTab("comments")}
               className={`flex items-center gap-2 px-4 py-2 text-xs font-semibold border-b-2 transition ${activeTab === "comments"
                 ? "border-blue-500 text-blue-400"
@@ -667,6 +708,63 @@ export const WatchView: React.FC<WatchViewProps> = ({
                   <p className="text-[11px] text-zinc-400 line-clamp-2">{ch.summary}</p>
                 </button>
               ))}
+            </div>
+          )}
+
+          {/* TAB 2b: Grounded AI Quiz */}
+          {activeTab === "quiz" && (
+            <div className="p-4 rounded-xl bg-[#10121a] border border-[#1e2332] space-y-4">
+              {quizLoading ? (
+                <p className="text-xs font-mono text-zinc-400 animate-pulse">Generating grounded quiz from transcript...</p>
+              ) : quizQuestions.length === 0 ? (
+                <p className="text-xs text-zinc-400">No transcript quiz available for this video yet.</p>
+              ) : (
+                <div className="space-y-4">
+                  {quizQuestions.map((q, qi) => {
+                    const picked = quizAnswers[qi];
+                    return (
+                      <div key={qi} className="p-3.5 rounded-lg bg-[#141722] border border-[#222738] space-y-2.5 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="font-semibold text-zinc-100">{qi + 1}. {q.question}</p>
+                          <button
+                            type="button"
+                            onClick={() => handleSeek(q.timestamp_seconds)}
+                            className="shrink-0 px-2 py-0.5 rounded bg-blue-600/20 text-blue-400 font-mono text-[10px] hover:bg-blue-600/30"
+                          >
+                            ⏱ {formatDuration(q.timestamp_seconds)}
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-1 gap-1.5">
+                          {q.options.map((opt, oi) => {
+                            const isPicked = picked === oi;
+                            const isCorrect = q.correct_index === oi;
+                            const cls = picked === undefined
+                              ? "bg-[#181c28] border-[#262b3d] text-zinc-300 hover:border-blue-500/50"
+                              : isCorrect
+                                ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                                : isPicked
+                                  ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
+                                  : "bg-[#181c28] border-[#262b3d] text-zinc-500";
+                            return (
+                              <button
+                                key={oi}
+                                type="button"
+                                onClick={() => setQuizAnswers((prev) => ({ ...prev, [qi]: oi }))}
+                                className={`text-left px-3 py-2 rounded-lg border transition ${cls}`}
+                              >
+                                {opt}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {picked !== undefined && q.explanation && (
+                          <p className="text-[11px] text-zinc-400 pt-1">{q.explanation}</p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 

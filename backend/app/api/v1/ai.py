@@ -319,3 +319,65 @@ async def ask_video_rag(
         for c in retrieved_chunks
     ]
     return result
+
+
+@router.post("/quiz/{video_id}")
+async def generate_video_quiz(
+    video_id: str,
+    current_user: User | None = Depends(get_optional_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Generate a grounded technical comprehension quiz from the video's transcript."""
+    video = await _authorize_video_read(db, video_id, current_user)
+    chunks = (
+        await db.execute(
+            select(TranscriptChunk).where(TranscriptChunk.video_id == video_id).order_by(TranscriptChunk.start_time)
+        )
+    ).scalars().all()
+
+    if not chunks:
+        return {
+            "video_id": video_id,
+            "title": video.title,
+            "questions": [],
+            "detail": "Insufficient video transcript context to generate a quiz.",
+        }
+
+    context_block = "\n".join(
+        f"[{c.start_time}s - {c.end_time}s] {c.text}" for c in chunks[:12]
+    )
+    sys_prompt = (
+        "You are TechRoom Quiz Master. Generate 2-3 technical multiple-choice questions "
+        "strictly grounded in the transcript context. Return JSON with key 'questions' containing "
+        "question, options (4 strings), correct_index (0-3), explanation, and timestamp_seconds."
+    )
+    user_prompt = f"Video Title: {video.title}\nTranscript:\n{context_block}"
+
+    resp = await llm_gateway.execute(task="video_quiz", system_prompt=sys_prompt, user_prompt=user_prompt)
+    raw_questions = resp["result"].get("questions", []) if isinstance(resp["result"], dict) else []
+    min_ts = float(chunks[0].start_time)
+    max_ts = float(chunks[-1].end_time)
+
+    questions = []
+    for item in raw_questions[:5]:
+        if not isinstance(item, dict) or not item.get("question"):
+            continue
+        ts = float(item.get("timestamp_seconds", min_ts))
+        clamped_ts = max(min_ts, min(ts, max_ts))
+        options = [str(opt) for opt in item.get("options", [])[:4]]
+        if len(options) < 2:
+            continue
+        correct_idx = int(item.get("correct_index", 0))
+        if correct_idx < 0 or correct_idx >= len(options):
+            correct_idx = 0
+        questions.append(
+            {
+                "question": str(item["question"]),
+                "options": options,
+                "correct_index": correct_idx,
+                "explanation": str(item.get("explanation", "")),
+                "timestamp_seconds": clamped_ts,
+            }
+        )
+
+    return {"video_id": video_id, "title": video.title, "questions": questions}

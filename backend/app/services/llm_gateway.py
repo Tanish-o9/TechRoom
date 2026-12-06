@@ -181,6 +181,36 @@ class LLMGateway:
                 "confidence": 0.96,
             }
 
+        if task == "video_quiz":
+            return {
+                "questions": [
+                    {
+                        "question": "Which pattern guarantees reliable event dispatch alongside PostgreSQL state updates?",
+                        "options": [
+                            "Transactional Outbox Pattern",
+                            "Unbounded in-memory queues",
+                            "Client-side polling without persistence",
+                            "Disabling database transactions",
+                        ],
+                        "correct_index": 0,
+                        "explanation": "Writing state and outbox events in one PostgreSQL transaction prevents lost dispatches.",
+                        "timestamp_seconds": 60.0,
+                    },
+                    {
+                        "question": "Why should background AI jobs claim an atomic job lock before execution?",
+                        "options": [
+                            "To increase duplicate vector writes",
+                            "To prevent duplicate work and ensure idempotency across workers",
+                            "To bypass authentication checks",
+                            "To disable retry handling",
+                        ],
+                        "correct_index": 1,
+                        "explanation": "Atomic job claiming prevents multiple workers from processing the same video concurrently.",
+                        "timestamp_seconds": 120.0,
+                    },
+                ]
+            }
+
         return {"output": "Processed task successfully."}
 
 

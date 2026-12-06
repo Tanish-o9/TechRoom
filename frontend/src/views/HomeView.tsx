@@ -31,6 +31,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 }) => {
   const [activeMissions, setActiveMissions] = useState<Mission[]>([]);
   const [recentProjects, setRecentProjects] = useState<ProjectGenome[]>([]);
+  const [recommendedVideos, setRecommendedVideos] = useState<Video[]>([]);
   const [stats, setStats] = useState<any>({
     username: "tanish_dev",
     streak_days: 14,
@@ -96,6 +97,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data) setStats(data);
+      })
+      .catch(() => {});
+
+    // 4. Fetch personalized video recommendations
+    const token = localStorage.getItem("techroom_token");
+    fetch("/api/v1/videos/recommendations", {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data) => {
+        if (Array.isArray(data) && data.length > 0) setRecommendedVideos(data);
       })
       .catch(() => {});
   }, []);
@@ -264,7 +276,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {videos.slice(0, 3).map((vid) => (
+          {(recommendedVideos.length > 0 ? recommendedVideos : videos).slice(0, 3).map((vid) => (
             <div
               key={vid.id}
               onClick={() => onOpenVideo(vid)}
